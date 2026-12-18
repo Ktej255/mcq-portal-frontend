@@ -410,13 +410,20 @@ function ExamInterface() {
           </div>
         )}
 
-        <ExamHeader 
+        <ExamHeader
           timerKey={timerKey}
-          testName={testMetadata?.title || "Exam in Progress"} 
-          totalQuestions={questions.length} 
+          testName={testMetadata?.title || "Exam in Progress"}
+          totalQuestions={questions.length}
           onSubmit={() => setShowReview(true)}
           onTimeUp={handleTimeUp}
           onRequestFullscreen={requestFullscreen}
+          showLanguageSwitcher={false}
+          mediumLabel={
+            (testMetadata as (TestMetadata & { medium?: string }) | null)?.medium === 'HI' ||
+            (testMetadata?.title || '').toLowerCase().includes('hindi')
+              ? 'Hindi Medium'
+              : 'English Medium'
+          }
         />
       </div>
 
@@ -461,131 +468,118 @@ function ExamInterface() {
             </div>
           )}
 
-          {/* Auto Save Status */}
-          <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
-            {saveError ? (
-              <span className="text-xs text-red-500 flex items-center gap-1 bg-white dark:bg-black px-2 py-1 rounded shadow-sm">
-                <CloudOff className="w-3 h-3" /> Sync Failed
-              </span>
-            ) : isSaving ? (
-              <span className="text-xs text-muted-foreground flex items-center gap-1 bg-white dark:bg-black px-2 py-1 rounded shadow-sm">
-                <Cloud className="w-3 h-3 animate-pulse" /> Saving...
-              </span>
-            ) : (
-              <span className="text-xs text-green-600 flex items-center gap-1 bg-white dark:bg-black px-2 py-1 rounded shadow-sm">
-                <Cloud className="w-3 h-3" /> Saved
-              </span>
-            )}
-          </div>
-
-          <div className="flex-1 overflow-y-auto bg-[#fcf9f2] p-4 sm:p-6 md:p-8">
-            <div className="max-w-3xl mx-auto rounded-2xl border border-[#e2ddd1] bg-white p-5 sm:p-7 md:p-8 shadow-sm space-y-6">
-              
-              {/* Question Meta */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#ece7dc] pb-4">
-                <div className="flex items-center gap-4">
-                  <div className="flex flex-col">
-                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-400 mb-1">Current Question</span>
-                    <div className="flex items-center gap-3">
-                      <Badge variant="secondary" className="h-8 px-3 text-sm font-bold bg-[#1a3a2a] text-white rounded-lg">
-                        Q{currentQuestionIndex + 1}
-                      </Badge>
-                      <span className="text-sm font-semibold text-[#13251d]">{question.subject}</span>
-                    </div>
-                  </div>
+          <div className="flex-1 overflow-y-auto bg-[#fcf9f2] p-3 sm:p-4 md:p-5">
+            <div className="w-full h-full flex flex-col rounded-2xl border border-[#e2ddd1] bg-white shadow-sm overflow-hidden">
+              {/* Question Meta Bar (inline sync status — never overlaps content) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ece7dc] bg-[#faf8f3] px-4 sm:px-6 py-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Badge variant="secondary" className="h-7 px-2.5 text-xs font-bold bg-[#1a3a2a] text-white rounded-md shrink-0">
+                    Q{currentQuestionIndex + 1} / {questions.length}
+                  </Badge>
+                  <span className="text-sm font-semibold text-[#13251d] truncate">{question.subject}</span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <div className="flex flex-col items-end mr-4">
-                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-400 mb-1">Marking</span>
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-[10px] font-bold border-zinc-200 text-emerald-600 bg-emerald-50/50">
-                        +{question.positiveMarks}
-                      </Badge>
-                      <Badge variant="outline" className="text-[10px] font-bold border-zinc-200 text-rose-600 bg-rose-50/50">
-                        -{question.negativeMarks}
-                      </Badge>
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-end">
-                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-400 mb-1">Difficulty</span>
-                    <Badge className={cn(
-                      "text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full",
-                      question.difficulty === 'Hard' ? 'bg-rose-500 text-white' : 
-                      question.difficulty === 'Medium' ? 'bg-amber-500 text-white' : 
-                      'bg-emerald-500 text-white'
-                    )}>
-                      {question.difficulty}
-                    </Badge>
-                  </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Badge variant="outline" className="text-[11px] font-bold border-emerald-200 text-emerald-700 bg-emerald-50">
+                    +{question.positiveMarks}
+                  </Badge>
+                  <Badge variant="outline" className="text-[11px] font-bold border-rose-200 text-rose-700 bg-rose-50">
+                    −{question.negativeMarks}
+                  </Badge>
+                  <Badge className={cn(
+                    "text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full",
+                    question.difficulty === 'Hard' ? 'bg-rose-600 text-white' :
+                    question.difficulty === 'Medium' ? 'bg-amber-600 text-white' :
+                    'bg-[#1d9e75] text-white'
+                  )}>
+                    {question.difficulty}
+                  </Badge>
+                  {saveError ? (
+                    <span className="text-[11px] font-semibold text-rose-700 flex items-center gap-1 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
+                      <CloudOff className="w-3 h-3" /> Pending Sync
+                    </span>
+                  ) : isSaving ? (
+                    <span className="text-[11px] font-semibold text-[#5b665f] flex items-center gap-1 bg-white border border-[#d6d0c2] px-2 py-0.5 rounded-md">
+                      <Cloud className="w-3 h-3 animate-pulse" /> Saving…
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                      <Cloud className="w-3 h-3" /> Saved
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {/* Question Body */}
-              <div className="py-2">
-                <div className="font-sans text-[16px] md:text-[17px] font-medium leading-[1.7] text-[#13251d]">
-                  <BilingualText 
-                    textEn={question.textEn} 
-                    textHi={question.textHi} 
-                    hybridContainerClassName="space-y-4"
-                    className="block"
-                  />
-                </div>
-              </div>
-
-              {/* Options */}
-              <div className="pt-4">
-                <RadioGroup 
-                  value={currentAnswer?.selectedOptionId || ''} 
-                  onValueChange={handleOptionChange}
-                  className="space-y-3"
-                >
-                  {question.options.map((opt, idx) => {
-                    const letters = ['A', 'B', 'C', 'D'];
-                    const isSelected = currentAnswer?.selectedOptionId === opt.id;
-                    return (
-                      <Label
-                        key={opt.id}
-                        htmlFor={opt.id}
-                        className={`flex items-start gap-3.5 p-4 rounded-xl border cursor-pointer transition-colors ${
-                          isSelected 
-                            ? 'border-[#1a3a2a] bg-[#eef5f1]' 
-                            : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
-                        }`}
-                      >
-                        <RadioGroupItem value={opt.id} id={opt.id} className="mt-1 shrink-0" />
-                        <div className="flex items-start gap-3 flex-1 min-w-0 font-sans text-[15px] md:text-[16px] font-normal leading-[1.6] text-[#13251d]">
-                          <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-bold ${isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'}`}>{letters[idx]}</span>
-                          <div className="flex-1 min-w-0">
-                            <BilingualText 
-                              textEn={opt.textEn} 
-                              textHi={opt.textHi} 
-                              className="font-normal"
-                            />
-                          </div>
-                        </div>
-                      </Label>
-                    );
-                  })}
-                </RadioGroup>
-              </div>
-
-              {/* Confidence Engine */}
-              {currentAnswer?.selectedOptionId && (
-                <div className="pt-5 border-t border-[#ece7dc]">
-                  <div className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-4 sm:p-5">
-                    <ConfidenceSelector 
-                      selected={currentAnswer.confidence} 
-                      onSelect={handleConfidenceSelect} 
+              {/* Full-width 2-column laptop exam surface: Stem on left, Options + Confidence on right */}
+              <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#ece7dc] min-h-0">
+                {/* Left Column: Question Stem */}
+                <div className="lg:col-span-6 p-4 sm:p-6 overflow-y-auto">
+                  <div className="font-sans text-[15px] md:text-[16px] font-medium leading-[1.68] text-[#13251d]">
+                    <BilingualText
+                      textEn={question.textEn}
+                      textHi={question.textHi}
+                      hybridContainerClassName="space-y-4"
+                      className="block"
                     />
                   </div>
                 </div>
-              )}
+
+                {/* Right Column: Options A-D + Confidence (always visible together without scrolling on laptop) */}
+                <div className="lg:col-span-6 p-4 sm:p-5 flex flex-col justify-between gap-4 overflow-y-auto bg-[#fdfcf9]">
+                  <RadioGroup
+                    value={currentAnswer?.selectedOptionId || ''}
+                    onValueChange={handleOptionChange}
+                    className="space-y-2.5"
+                  >
+                    {question.options.map((opt, idx) => {
+                      const letters = ['A', 'B', 'C', 'D'];
+                      const isSelected = currentAnswer?.selectedOptionId === opt.id;
+                      return (
+                        <Label
+                          key={opt.id}
+                          htmlFor={opt.id}
+                          className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'border-[#1a3a2a] bg-[#eef5f1]'
+                              : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
+                          }`}
+                        >
+                          <RadioGroupItem value={opt.id} id={opt.id} className="mt-1 shrink-0" />
+                          <div className="flex items-start gap-2.5 flex-1 min-w-0 font-sans text-[14px] md:text-[15px] font-normal leading-[1.5] text-[#13251d]">
+                            <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-bold ${isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'}`}>{letters[idx]}</span>
+                            <div className="flex-1 min-w-0">
+                              <BilingualText
+                                textEn={opt.textEn}
+                                textHi={opt.textHi}
+                                className="font-normal"
+                              />
+                            </div>
+                          </div>
+                        </Label>
+                      );
+                    })}
+                  </RadioGroup>
+
+                  {/* Confidence Engine — right below options, no scroll needed */}
+                  <div className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-3.5 shrink-0">
+                    {currentAnswer?.selectedOptionId ? (
+                      <ConfidenceSelector
+                        selected={currentAnswer.confidence}
+                        onSelect={handleConfidenceSelect}
+                      />
+                    ) : (
+                      <p className="text-xs font-medium text-[#5b665f]">
+                        Select an option above to tag your confidence (<strong className="text-[#13251d]">Sure Shot</strong>, <strong className="text-[#13251d]">50/50</strong>, <strong className="text-[#13251d]">Only 1 Option Known</strong>, or <strong className="text-[#13251d]">Blind Guess</strong>).
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Bottom Actions */}
-          <div className="sticky bottom-0 border-t border-[#e2ddd1] bg-white p-3 md:p-4 z-30">
-            <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
+          <div className="sticky bottom-0 border-t border-[#e2ddd1] bg-white px-4 py-2.5 z-30 shrink-0">
+            <div className="w-full flex items-center justify-between gap-2 sm:gap-4">
               <div className="flex items-center gap-2">
                 <Button 
                   variant="outline" 
@@ -661,7 +655,7 @@ function ExamInterface() {
         </div>
 
         {/* Right Sidebar (Palette) */}
-        <div className="w-80 border-l hidden xl:block bg-muted/10">
+        <div className="w-72 border-l border-[#e2ddd1] hidden xl:block bg-white shrink-0">
           <QuestionPalette 
             questionIds={questions.map(q => q.id)} 
             onQuestionSelect={(idx) => setCurrentQuestion(idx)}
@@ -721,23 +715,23 @@ function ReportProcessingScreen({
   ];
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-background p-6 text-center">
-      <div className="w-full max-w-2xl space-y-8 rounded-2xl border bg-white p-8 shadow-sm dark:bg-zinc-950">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40">
-          <RefreshCw className="h-8 w-8 animate-spin" />
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[#fcf9f2] p-6 text-center font-sans">
+      <div className="w-full max-w-xl space-y-6 rounded-2xl border border-[#e2ddd1] bg-white p-8 shadow-sm">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#e7f5ee] text-[#1a3a2a]">
+          <RefreshCw className="h-7 w-7 animate-spin" />
         </div>
-        <div className="space-y-3">
-          <p className="text-xs font-black uppercase tracking-[0.24em] text-zinc-400">Attempt #{attemptId}</p>
-          <h1 className="text-3xl font-black tracking-tight text-zinc-900 dark:text-zinc-100">
-            Generating Forensic Intelligence Report
+        <div className="space-y-2">
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#1d9e75]">Attempt #{attemptId}</p>
+          <h1 className="text-2xl font-black tracking-tight text-[#13251d]">
+            Preparing Your In-Depth Report
           </h1>
-          <p className="text-sm font-semibold text-muted-foreground">{status}</p>
+          <p className="text-sm font-medium text-[#5b665f]">{status}</p>
         </div>
-        <div className="grid gap-3 text-left sm:grid-cols-2">
+        <div className="grid gap-2.5 text-left sm:grid-cols-2">
           {steps.map(step => (
-            <div key={step} className="flex items-center gap-3 rounded-xl border bg-zinc-50 p-4 dark:bg-zinc-900">
-              <div className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
-              <span className="text-sm font-bold capitalize text-zinc-700 dark:text-zinc-200">{step}</span>
+            <div key={step} className="flex items-center gap-2.5 rounded-xl border border-[#ece7dc] bg-[#f8f6f1] px-3.5 py-3">
+              <div className="h-2 w-2 rounded-full bg-[#1d9e75]" />
+              <span className="text-xs font-bold capitalize text-[#13251d]">{step}</span>
             </div>
           ))}
         </div>
