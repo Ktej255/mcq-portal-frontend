@@ -257,20 +257,82 @@ def save_answer(db: Session, attempt_id: int, user_id: int, request: SaveAnswerR
 
 
 def save_answers(db: Session, attempt_id: int, user_id: int, requests: list[SaveAnswerRequest]) -> int:
-    """Save many answers in one transaction: all of them, or none.
-
-    Used for the final sync before submit, where one request per answer is too
-    slow to finish inside the grace period on a hundred-question paper.
-    """
+    """Save many answers in one transaction using batched reads (all of them, or none)."""
     attempt = _writable_attempt(db, attempt_id, user_id)
+    if not requests:
+        return 0
+
+    req_qids = list({r.question_id for r in requests})
+    questions_by_id = {
+        q.id: q
+        for q in db.query(Question).filter(
+            Question.id.in_(req_qids),
+            Question.test_id == attempt.test_id,
+            Question.is_deleted == False,
+            Question.status == WorkflowStatusEnum.PUBLISHED,
+        ).all()
+    }
+    answers_by_qid = {
+        a.question_id: a
+        for a in db.query(AttemptAnswer).filter(
+            AttemptAnswer.attempt_id == attempt.id,
+            AttemptAnswer.question_id.in_(req_qids),
+        ).all()
+    }
+    vary = variation_enabled()
+    if vary:
+        from app.services.mcq_variation_engine import MCQVariationEngine
+
     for request in requests:
-        question = _published_question(db, attempt, request.question_id)
+        question = questions_by_id.get(request.question_id)
         if not question:
             db.rollback()
             raise HTTPException(status_code=404, detail="Question not found for this attempt")
-        _apply_answer(db, attempt, question, request)
-        # The session does not autoflush everywhere; a repeated question in one
-        # batch must see the row staged just before it.
-        db.flush()
+
+        selected_option = normalize_option_id(request.selected_option)
+        if selected_option is not None and vary:
+            mutated = MCQVariationEngine.mutate_question(
+                question_id=question.id,
+                attempt_id=attempt.id,
+                text_en=question.text_en,
+                text_hi=question.text_hi,
+                options_en=question.options_en,
+                options_hi=question.options_hi,
+                correct_option=question.correct_option,
+                explanation_en=question.explanation_en,
+                explanation_hi=question.explanation_hi,
+                statements_en=question.statements_en,
+            )
+            key_mapping = mutated.get("key_mapping", {})
+            selected_option = key_mapping.get(selected_option, selected_option)
+
+        answer = answers_by_qid.get(request.question_id)
+        if answer:
+            if selected_option is None and request.is_skipped and not request.clear_response:
+                answer.time_taken_seconds = request.time_taken_seconds
+                answer.marked_for_review = request.marked_for_review
+                continue
+            if answer.selected_option != selected_option:
+                answer.is_changed = True
+            answer.selected_option = selected_option
+            answer.time_taken_seconds = request.time_taken_seconds
+            answer.confidence_level = request.confidence_level
+            answer.is_skipped = request.is_skipped
+            answer.marked_for_review = request.marked_for_review
+        else:
+            if selected_option is None and request.is_skipped and not request.clear_response:
+                continue
+            new_ans = AttemptAnswer(
+                attempt_id=attempt.id,
+                question_id=request.question_id,
+                selected_option=selected_option,
+                time_taken_seconds=request.time_taken_seconds,
+                confidence_level=request.confidence_level,
+                is_skipped=request.is_skipped,
+                marked_for_review=request.marked_for_review,
+            )
+            db.add(new_ans)
+            answers_by_qid[request.question_id] = new_ans
+
     db.commit()
     return len(requests)
