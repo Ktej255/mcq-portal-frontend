@@ -14,6 +14,8 @@ interface ExamHeaderProps {
   onSubmit: () => void;
   onTimeUp: () => void;
   onRequestFullscreen?: () => void;
+  showLanguageSwitcher?: boolean;
+  mediumLabel?: string;
 }
 
 export function ExamHeader({
@@ -23,6 +25,8 @@ export function ExamHeader({
   onSubmit,
   onTimeUp,
   onRequestFullscreen,
+  showLanguageSwitcher = true,
+  mediumLabel,
 }: ExamHeaderProps) {
   const { answers } = useExamStore();
 
@@ -39,77 +43,70 @@ export function ExamHeader({
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-[#e2ddd1] bg-white">
-      <div className="flex h-16 md:h-[72px] items-center justify-between px-4 md:px-8 gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 shrink-0 rounded-lg bg-[#e7f5ee] flex items-center justify-center border border-[#b9d9cd]">
-            <ShieldAlert className="w-5 h-5 text-[#1a3a2a]" />
+      <div className="flex h-14 md:h-16 items-center justify-between px-3 md:px-5 gap-2">
+        <div className="flex items-center gap-2.5 min-w-0 shrink">
+          <div className="w-8 h-8 shrink-0 rounded-lg bg-[#e7f5ee] flex items-center justify-center border border-[#b9d9cd]">
+            <ShieldAlert className="w-4 h-4 text-[#1a3a2a]" />
           </div>
           <div className="flex flex-col min-w-0">
-            <span className="text-[10px] font-bold text-[#1d9e75] uppercase tracking-widest leading-none mb-1">
-              UPSC Command • Prelims
+            <span className="text-[10px] font-bold text-[#1d9e75] uppercase tracking-wider leading-none mb-0.5 truncate">
+              UPSC Command • {answeredCount}/{totalQuestions} solved
             </span>
-            <span className="text-sm md:text-base font-bold tracking-normal leading-tight text-[#13251d] truncate max-w-[180px] sm:max-w-[280px] md:max-w-[420px]">
+            <span className="text-xs md:text-sm font-bold leading-tight text-[#13251d] truncate max-w-[150px] sm:max-w-[240px] md:max-w-[320px] xl:max-w-[400px]">
               {testName}
             </span>
           </div>
         </div>
 
-        <div className="flex-1 max-w-md mx-6 hidden xl:flex flex-col gap-1.5">
-          <div className="flex justify-between items-end text-xs">
-            <div className="flex gap-4">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[10px] font-bold uppercase text-[#5b665f] tracking-wider">Solved</span>
-                <span className="text-sm font-bold text-[#13251d]">
-                  {answeredCount} <span className="text-[#7e8a82] font-normal">/ {totalQuestions}</span>
-                </span>
-              </div>
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[10px] font-bold uppercase text-[#5b665f] tracking-wider">Marked</span>
-                <span className="text-sm font-bold text-[#6d28d9]">{markedCount}</span>
-              </div>
-            </div>
-            <span className="text-xs font-bold text-[#1a3a2a]">{Math.round(progressPercentage)}%</span>
+        <div className="hidden lg:flex flex-1 max-w-xs mx-4 flex-col gap-1">
+          <div className="flex justify-between items-center text-[10px] font-bold uppercase text-[#5b665f]">
+            <span>Marked: <strong className="text-[#6d28d9]">{markedCount}</strong></span>
+            <span className="text-[#1a3a2a]">{Math.round(progressPercentage)}%</span>
           </div>
-          <div className="relative h-2 w-full bg-[#efeae0] rounded-full overflow-hidden">
+          <div className="relative h-1.5 w-full bg-[#efeae0] rounded-full overflow-hidden">
             <div
-              className="absolute left-0 top-0 h-full bg-[#d6d0c2] transition-all duration-300"
+              className="absolute left-0 top-0 h-full bg-[#d6d0c2]"
               style={{ width: `${visitedPercentage}%` }}
             />
             <div
-              className="absolute left-0 top-0 h-full bg-[#1a3a2a] transition-all duration-300"
+              className="absolute left-0 top-0 h-full bg-[#1a3a2a]"
               style={{ width: `${progressPercentage}%` }}
             />
           </div>
         </div>
 
-        <div className="flex items-center gap-2 md:gap-4 shrink-0">
-          <div className="hidden sm:flex items-center gap-2">
+        <div className="flex items-center gap-1.5 md:gap-2.5 shrink-0">
+          <div className="hidden sm:flex items-center gap-1.5">
             {onRequestFullscreen && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={onRequestFullscreen}
-                className="h-10 px-3 rounded-lg gap-1.5 text-xs font-semibold border-[#d6d0c2] bg-white text-[#13251d] hover:bg-[#f4f1ea]"
+                className="h-9 px-2.5 rounded-lg gap-1 text-xs font-semibold border-[#d6d0c2] bg-white text-[#13251d] hover:bg-[#f4f1ea] whitespace-nowrap"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
                 Fullscreen
               </Button>
             )}
-            <LanguageSwitcher />
+            {showLanguageSwitcher ? (
+              <LanguageSwitcher />
+            ) : mediumLabel ? (
+              <span className="inline-flex h-9 items-center rounded-lg border border-[#d6d0c2] bg-[#f8f6f1] px-2.5 text-xs font-bold text-[#1a3a2a] whitespace-nowrap">
+                {mediumLabel}
+              </span>
+            ) : null}
           </div>
 
-          <div className="h-8 w-px bg-[#e2ddd1] hidden md:block" />
+          <div className="h-7 w-px bg-[#e2ddd1] hidden md:block" />
 
-          <div className="flex items-center gap-2 md:gap-3">
-            <ExamTimer timerKey={timerKey} onTimeUp={onTimeUp} />
-            <Button
-              variant="default"
-              onClick={onSubmit}
-              className="h-10 px-4 md:px-5 rounded-lg font-bold text-xs md:text-sm bg-[#1a3a2a] hover:bg-[#10291d] text-white"
-            >
-              Submit Attempt
-            </Button>
-          </div>
+          <ExamTimer timerKey={timerKey} onTimeUp={onTimeUp} />
+          <Button
+            variant="default"
+            onClick={onSubmit}
+            className="h-9 px-3 md:px-4 rounded-lg font-bold text-xs bg-[#1a3a2a] hover:bg-[#10291d] text-white whitespace-nowrap shrink-0"
+          >
+            Submit
+          </Button>
         </div>
       </div>
     </header>

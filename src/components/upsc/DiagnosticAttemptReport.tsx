@@ -183,7 +183,44 @@ export function DiagnosticAttemptReport({
   };
 
   return (
-    <div className="mt-6 space-y-6 border-t border-[#e2ddd1] pt-6 font-sans text-[#13251d]">
+    <div className="mt-5 space-y-5 border-t border-[#e2ddd1] pt-5 font-sans text-[#13251d]">
+      {/* 0. Executive Summary FIRST (Score, Accuracy, C/I/U, Time, Subject Breakdown) */}
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-[#b9d9cd] bg-[#eef5f1] p-4">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">Final Score</p>
+          <p className="mt-1 text-3xl font-black text-[#1a3a2a]">{report.totalScore}</p>
+        </div>
+        <div className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-4">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-[#5b665f]">Accuracy</p>
+          <p className="mt-1 text-3xl font-black text-[#13251d]">{Math.round(Number(report.accuracy) || 0)}%</p>
+        </div>
+        <div className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-4">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-[#5b665f]">Breakdown</p>
+          <p className="mt-2 text-sm font-bold">
+            <span className="text-emerald-700">{report.correctCount ?? 0} right</span> ·{" "}
+            <span className="text-rose-700">{report.incorrectCount ?? 0} wrong</span> ·{" "}
+            <span className="text-[#5b665f]">{report.unattemptedCount ?? 0} skip</span>
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-4">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-[#5b665f]">Avg Time / Q</p>
+          <p className="mt-1 text-3xl font-black text-[#13251d]">
+            {report.averageTimePerQuestion ? `${Math.round(report.averageTimePerQuestion)}s` : "—"}
+          </p>
+        </div>
+      </section>
+
+      {report.subjectScores && report.subjectScores.length > 0 && (
+        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {report.subjectScores.map((sub, idx) => (
+            <div key={`${sub.subject}-${idx}`} className="rounded-xl border border-[#e2ddd1] bg-white px-4 py-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#4a564f] truncate">{sub.subject}</span>
+              <span className="text-sm font-black text-[#1a3a2a] shrink-0">{Math.round(sub.score)}%</span>
+            </div>
+          ))}
+        </section>
+      )}
+
       {/* 1. Revision Progress */}
       {revision && revision.totalAttempts > 0 && (
         <section className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-5">
@@ -336,7 +373,7 @@ export function DiagnosticAttemptReport({
       <section className="rounded-xl border border-[#e2ddd1] bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#ece7dc] pb-4">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">In-Depth Diagnostic Review</p>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">Detailed Review</p>
             <h3 className="mt-1 text-lg font-bold text-[#13251d]">
               Question-by-Question Logic ({reviewItems.length} Questions)
             </h3>
@@ -444,13 +481,11 @@ export function DiagnosticAttemptReport({
                     </span>
                   </div>
 
-                  {/* Question Stem */}
                   <div className="mt-4 text-[15px] md:text-[16px] font-medium leading-[1.65] text-[#13251d]">
                     <BilingualText textEn={item.text_en} textHi={item.text_hi} />
                   </div>
 
-                  {/* Options */}
-                  <div className="mt-4 space-y-2">
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
                     {optionEntries.map((opt) => {
                       const isCorrectOpt = correctKey === opt.key;
                       const isSelectedOpt = selectedKey === opt.key;
@@ -458,7 +493,7 @@ export function DiagnosticAttemptReport({
                       if (isCorrectOpt) cls = "border-emerald-500 bg-emerald-50 text-emerald-950";
                       else if (isSelectedOpt && !isCorrectOpt) cls = "border-rose-400 bg-rose-50 text-rose-950";
                       return (
-                        <div key={opt.key} className={`flex items-start gap-3 rounded-lg border px-3.5 py-2.5 text-[14px] md:text-[15px] leading-[1.55] ${cls}`}>
+                        <div key={opt.key} className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-[14px] leading-[1.5] ${cls}`}>
                           <span
                             className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-xs font-bold ${
                               isCorrectOpt
@@ -473,18 +508,11 @@ export function DiagnosticAttemptReport({
                           <div className="min-w-0 flex-1">
                             <BilingualText textEn={opt.textEn} textHi={opt.textHi} />
                           </div>
-                          {isCorrectOpt && (
-                            <span className="shrink-0 text-[11px] font-bold uppercase text-emerald-700">Correct</span>
-                          )}
-                          {isSelectedOpt && !isCorrectOpt && (
-                            <span className="shrink-0 text-[11px] font-bold uppercase text-rose-700">Your choice</span>
-                          )}
                         </div>
                       );
                     })}
                   </div>
 
-                  {/* Wrong-choice Logic / Diagnostic Matrix */}
                   {(diag?.capability_tested || diag?.core_trap || selectedDiag) && (
                     <div className="mt-4 space-y-2.5 rounded-lg border border-[#d6d0c2] bg-white p-4 text-sm">
                       {diag?.capability_tested && (
@@ -521,7 +549,6 @@ export function DiagnosticAttemptReport({
                     </div>
                   )}
 
-                  {/* Full Explanation */}
                   {(item.explanation_en || item.explanation_hi) && (
                     <div className="mt-3 rounded-lg border border-[#b9d9cd] bg-[#eef5f1] p-4 text-sm leading-relaxed text-[#13251d]">
                       <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#1a3a2a]">Explanation</p>
@@ -529,7 +556,6 @@ export function DiagnosticAttemptReport({
                     </div>
                   )}
 
-                  {/* Expandable All-Option Diagnostic Audit (great for students & Master ID QA) */}
                   {Object.keys(diagOptions).length > 0 && (
                     <div className="mt-3">
                       <button

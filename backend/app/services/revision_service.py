@@ -59,17 +59,17 @@ def append_retention_snapshot(
 def populate_revision_queue_from_attempt(db: Session, attempt_id: int, user_id: int):
     """
     Analyzes an attempt and populates the revision queue with incorrect,
-    overconfidence-trap, or flagged questions.
+    overconfidence-trap, or flagged questions in a single batched transaction.
     """
     logger.info(f"FORENSIC | Populating Revision Queue for Attempt {attempt_id}")
 
     answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt_id).all()
+    if not answers:
+        return
 
+    # Decide which answers need a revision-queue entry first
+    candidates: list[tuple[AttemptAnswer, str, str, float, bool]] = []
     for ans in answers:
-        if ans.question is None:
-            continue
-
-        # 1. Handle Incorrect Answers (distinguish Overconfidence Traps)
         if ans.is_correct == False and not ans.is_skipped:
             conf_val = ans.confidence_level.value if hasattr(ans.confidence_level, "value") else ans.confidence_level
             is_overconfident = (
@@ -77,40 +77,93 @@ def populate_revision_queue_from_attempt(db: Session, attempt_id: int, user_id: 
                 or conf_val in _OVERCONFIDENT_LEVELS
             )
             if is_overconfident:
-                _upsert_revision_item(
-                    db,
-                    user_id,
-                    ans.question.topic_id,
-                    ans.question_id,
-                    reason="OVERCONFIDENCE_TRAP",
-                    category="OVERCONFIDENCE_TRAP",
-                    priority=1.5,
-                    is_overconfident=True,
-                )
+                candidates.append((ans, "OVERCONFIDENCE_TRAP", "OVERCONFIDENCE_TRAP", 1.5, True))
             else:
-                _upsert_revision_item(
-                    db,
-                    user_id,
-                    ans.question.topic_id,
-                    ans.question_id,
-                    reason="INCORRECT_ANSWER",
-                    category="MISTAKE",
-                    priority=1.0,
-                    is_overconfident=False,
-                )
-
-        # 2. Handle Marked for Review
+                candidates.append((ans, "INCORRECT_ANSWER", "MISTAKE", 1.0, False))
         elif ans.marked_for_review:
-            _upsert_revision_item(
-                db,
-                user_id,
-                ans.question.topic_id,
-                ans.question_id,
-                reason="MARKED_FOR_REVIEW",
-                category="WEAKNESS",
-                priority=0.5,
-                is_overconfident=False,
+            candidates.append((ans, "MARKED_FOR_REVIEW", "WEAKNESS", 0.5, False))
+
+    if not candidates:
+        return
+
+    qids = list({ans.question_id for ans, *_ in candidates})
+
+    # 1 batched query for question topic_ids (avoids 75 lazy-loads)
+    topic_by_qid = {
+        qid: topic_id
+        for qid, topic_id in db.query(Question.id, Question.topic_id).filter(Question.id.in_(qids)).all()
+    }
+
+    # 1 batched query for existing revision-queue rows (avoids 54+ SELECTs)
+    existing_by_qid = {
+        row.question_id: row
+        for row in db.query(RevisionQueue)
+        .filter(
+            RevisionQueue.user_id == user_id,
+            RevisionQueue.question_id.in_(qids),
+        )
+        .all()
+    }
+
+    now = datetime.now(timezone.utc)
+    dirty = False
+    for ans, reason, category, priority, is_overconfident in candidates:
+        topic_id = topic_by_qid.get(ans.question_id)
+        if topic_id is None:
+            continue
+        existing = existing_by_qid.get(ans.question_id)
+        if existing:
+            existing.priority_score = max(float(existing.priority_score or 0.0), priority)
+            if is_overconfident:
+                existing.is_overconfident = True
+                existing.category = "OVERCONFIDENCE_TRAP"
+                existing.reason = reason
+            elif existing.category != "OVERCONFIDENCE_TRAP":
+                existing.category = category
+                existing.reason = reason
+
+            if category in {"OVERCONFIDENCE_TRAP", "MISTAKE"}:
+                existing.forgetting_count = int(existing.forgetting_count or 0) + 1
+                current_decay = float(existing.decay_rate if existing.decay_rate is not None else 1.0)
+                existing.decay_rate = round(min(3.0, current_decay + 0.2), 4)
+
+            append_retention_snapshot(
+                existing,
+                mastery=float(existing.mastery_level or 0.0),
+                event="repeat_miss" if category in {"OVERCONFIDENCE_TRAP", "MISTAKE"} else "flagged_again",
+                now=now,
+                is_overconfident=bool(existing.is_overconfident),
             )
+            existing.next_review_at = now
+        else:
+            new_item = RevisionQueue(
+                user_id=user_id,
+                topic_id=topic_id,
+                question_id=ans.question_id,
+                reason=reason,
+                category=category,
+                priority_score=priority,
+                forgetting_count=0,
+                decay_rate=1.0,
+                is_overconfident=bool(is_overconfident),
+                retention_history=[
+                    {
+                        "timestamp": now.isoformat(),
+                        "mastery": 0.0,
+                        "event": "created",
+                        "is_overconfident": bool(is_overconfident),
+                    }
+                ],
+                next_review_at=now,
+                mastery_level=0.0,
+                review_count=0,
+            )
+            db.add(new_item)
+            existing_by_qid[ans.question_id] = new_item
+        dirty = True
+
+    if dirty:
+        db.commit()
 
 
 def _upsert_revision_item(
@@ -124,7 +177,6 @@ def _upsert_revision_item(
     is_overconfident: bool = False,
 ):
     now = datetime.now(timezone.utc)
-    # Check if already in queue
     existing = db.query(RevisionQueue).filter(
         RevisionQueue.user_id == user_id,
         RevisionQueue.question_id == question_id,
@@ -152,7 +204,6 @@ def _upsert_revision_item(
             now=now,
             is_overconfident=bool(existing.is_overconfident),
         )
-        # If they got it wrong again, move it to the front of the queue
         existing.next_review_at = now
         logger.info(f"FORENSIC | Updated Revision Item for Q{question_id}")
     else:
