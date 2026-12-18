@@ -16,95 +16,96 @@ interface ExamHeaderProps {
   onRequestFullscreen?: () => void;
 }
 
-export function ExamHeader({ 
+export function ExamHeader({
   timerKey,
   testName,
   totalQuestions,
   onSubmit,
   onTimeUp,
-  onRequestFullscreen
+  onRequestFullscreen,
 }: ExamHeaderProps) {
   const { answers } = useExamStore();
-  
-  const visitedCount = Object.values(answers).filter(a => a.status !== 'NOT_VISITED').length;
+
+  const visitedCount = Object.values(answers).filter((a) => a.status !== 'NOT_VISITED').length;
   const answeredCount = Object.values(answers).filter(
-    a => a.status === 'ANSWERED' || a.status === 'ANSWERED_AND_MARKED'
+    (a) => a.status === 'ANSWERED' || a.status === 'ANSWERED_AND_MARKED'
   ).length;
   const markedCount = Object.values(answers).filter(
-    a => a.status === 'MARKED_FOR_REVIEW' || a.status === 'ANSWERED_AND_MARKED'
+    (a) => a.status === 'MARKED_FOR_REVIEW' || a.status === 'ANSWERED_AND_MARKED'
   ).length;
 
   const progressPercentage = totalQuestions > 0 ? (answeredCount / totalQuestions) * 100 : 0;
   const visitedPercentage = totalQuestions > 0 ? (visitedCount / totalQuestions) * 100 : 0;
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-zinc-200/50 dark:border-zinc-800/50 bg-white/70 dark:bg-zinc-950/70 backdrop-blur-xl supports-[backdrop-filter]:bg-white/60 dark:supports-[backdrop-filter]:bg-zinc-950/60">
-      <div className="flex h-20 items-center justify-between px-6 md:px-10">
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center border border-primary/20">
-              <ShieldAlert className="w-6 h-6 text-primary" />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-sm font-bold text-primary uppercase tracking-widest leading-none mb-1">Live Intelligence</span>
-              <span className="text-xl font-black tracking-tight leading-none text-zinc-900 dark:text-white truncate max-w-[200px] md:max-w-[400px]">{testName}</span>
-            </div>
+    <header className="sticky top-0 z-50 w-full border-b border-[#e2ddd1] bg-white">
+      <div className="flex h-16 md:h-[72px] items-center justify-between px-4 md:px-8 gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 shrink-0 rounded-lg bg-[#e7f5ee] flex items-center justify-center border border-[#b9d9cd]">
+            <ShieldAlert className="w-5 h-5 text-[#1a3a2a]" />
+          </div>
+          <div className="flex flex-col min-w-0">
+            <span className="text-[10px] font-bold text-[#1d9e75] uppercase tracking-widest leading-none mb-1">
+              UPSC Command • Prelims
+            </span>
+            <span className="text-sm md:text-base font-bold tracking-normal leading-tight text-[#13251d] truncate max-w-[180px] sm:max-w-[280px] md:max-w-[420px]">
+              {testName}
+            </span>
           </div>
         </div>
 
-        <div className="flex-1 max-w-xl mx-12 hidden xl:flex flex-col gap-2">
-          <div className="flex justify-between items-end">
+        <div className="flex-1 max-w-md mx-6 hidden xl:flex flex-col gap-1.5">
+          <div className="flex justify-between items-end text-xs">
             <div className="flex gap-4">
-              <div className="flex flex-col">
-                <span className="text-[10px] font-bold uppercase text-muted-foreground tracking-tighter">Solved</span>
-                <span className="text-sm font-black">{answeredCount} <span className="text-zinc-400 font-medium">/ {totalQuestions}</span></span>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[10px] font-bold uppercase text-[#5b665f] tracking-wider">Solved</span>
+                <span className="text-sm font-bold text-[#13251d]">
+                  {answeredCount} <span className="text-[#7e8a82] font-normal">/ {totalQuestions}</span>
+                </span>
               </div>
-              <div className="flex flex-col">
-                <span className="text-[10px] font-bold uppercase text-muted-foreground tracking-tighter">Marked</span>
-                <span className="text-sm font-black text-purple-600">{markedCount}</span>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[10px] font-bold uppercase text-[#5b665f] tracking-wider">Marked</span>
+                <span className="text-sm font-bold text-[#6d28d9]">{markedCount}</span>
               </div>
             </div>
-            <div className="text-right">
-              <span className="text-[10px] font-bold uppercase text-muted-foreground tracking-tighter">Completion</span>
-              <p className="text-sm font-black">{Math.round(progressPercentage)}%</p>
-            </div>
+            <span className="text-xs font-bold text-[#1a3a2a]">{Math.round(progressPercentage)}%</span>
           </div>
-          <div className="relative h-2 w-full bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-            <div 
-              className="absolute left-0 top-0 h-full bg-zinc-200 dark:bg-zinc-700 transition-all duration-500 ease-out"
+          <div className="relative h-2 w-full bg-[#efeae0] rounded-full overflow-hidden">
+            <div
+              className="absolute left-0 top-0 h-full bg-[#d6d0c2] transition-all duration-300"
               style={{ width: `${visitedPercentage}%` }}
             />
-            <div 
-              className="absolute left-0 top-0 h-full bg-primary transition-all duration-700 ease-out shadow-[0_0_10px_rgba(var(--primary),0.5)]"
+            <div
+              className="absolute left-0 top-0 h-full bg-[#1a3a2a] transition-all duration-300"
               style={{ width: `${progressPercentage}%` }}
             />
           </div>
         </div>
 
-        <div className="flex items-center gap-3 md:gap-6">
+        <div className="flex items-center gap-2 md:gap-4 shrink-0">
           <div className="hidden sm:flex items-center gap-2">
             {onRequestFullscreen && (
-              <Button 
-                variant="outline" 
-                size="sm" 
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={onRequestFullscreen}
-                className="h-10 px-4 rounded-xl gap-2 text-xs font-bold border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all"
+                className="h-10 px-3 rounded-lg gap-1.5 text-xs font-semibold border-[#d6d0c2] bg-white text-[#13251d] hover:bg-[#f4f1ea]"
               >
-                <Maximize2 className="w-4 h-4" />
-                SECURE
+                <Maximize2 className="w-3.5 h-3.5" />
+                Fullscreen
               </Button>
             )}
             <LanguageSwitcher />
           </div>
-          
-          <div className="h-12 w-[1px] bg-zinc-200 dark:border-zinc-800 hidden md:block" />
-          
-          <div className="flex items-center gap-4">
+
+          <div className="h-8 w-px bg-[#e2ddd1] hidden md:block" />
+
+          <div className="flex items-center gap-2 md:gap-3">
             <ExamTimer timerKey={timerKey} onTimeUp={onTimeUp} />
-            <Button 
-              variant="default" 
-              onClick={onSubmit} 
-              className="h-12 px-6 rounded-xl font-black text-sm uppercase tracking-wider bg-indigo-600 hover:bg-indigo-700 text-white shadow-xl shadow-indigo-900/10 transition-all"
+            <Button
+              variant="default"
+              onClick={onSubmit}
+              className="h-10 px-4 md:px-5 rounded-lg font-bold text-xs md:text-sm bg-[#1a3a2a] hover:bg-[#10291d] text-white"
             >
               Submit Attempt
             </Button>
