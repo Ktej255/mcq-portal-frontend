@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Optional
 from app.models.domain import Attempt, AttemptStatusEnum, AttemptAnswer, Question, Report, Topic, Subject, ConfidenceEnum, ExamEvent
 from app.services.narrative_service import generate_performance_narrative
@@ -9,22 +9,6 @@ from app.services.domain_contracts import detect_analytics_anomalies
 from app.services.scoring_engine import ScoringEngine
 from app.services.test_engine_service import published_question_query
 
-def _closing_time(attempt: Attempt) -> datetime:
-    """When the attempt ended: now, but never later than its time limit.
-
-    An attempt that is closed after its clock ran out (the student came back
-    late, or it was closed for them) ended when the clock did.
-    """
-    now = datetime.now(timezone.utc)
-    duration_minutes = attempt.test.duration_minutes if attempt.test else None
-    if not attempt.start_time or not duration_minutes:
-        return now
-    start = attempt.start_time
-    if start.tzinfo is None:
-        start = start.replace(tzinfo=timezone.utc)
-    return min(now, start + timedelta(minutes=duration_minutes))
-
-
 def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
     attempt = db.query(Attempt).filter(Attempt.id == attempt_id, Attempt.user_id == user_id).first()
     if not attempt:
@@ -32,10 +16,9 @@ def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
         
     if attempt.status != AttemptStatusEnum.SUBMITTED:
         attempt.status = AttemptStatusEnum.SUBMITTED
-        attempt.end_time = _closing_time(attempt)
+        attempt.end_time = datetime.now(timezone.utc)
         db.commit()
 
-    # Check if report already exists
     existing_report = db.query(Report).filter(Report.attempt_id == attempt_id).first()
     if existing_report:
         return existing_report
@@ -44,20 +27,15 @@ def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
     questions = published_question_query(db, test.id).all()
     answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt_id).all()
     
-    ans_map = {ans.question_id: ans for ans in answers}
-    
     scoring_results = ScoringEngine.calculate_score(test, questions, answers)
     
-    # Update AttemptAnswer is_correct
     evaluations = scoring_results.get("evaluations", {})
     for ans in answers:
         if ans.question_id in evaluations:
             ans.is_correct = evaluations[ans.question_id]
             
-    # Commit evaluations
     db.commit()
     
-    # FORENSIC RECONCILIATION: Total must equal sum of outcomes
     actual_total = scoring_results["correct_count"] + scoring_results["incorrect_count"] + scoring_results["unattempted_count"]
     if scoring_results["total_count"] != actual_total:
         error_msg = f"Forensic Mismatch: Total({scoring_results['total_count']}) != Correct({scoring_results['correct_count']}) + Incorrect({scoring_results['incorrect_count']}) + Skipped({scoring_results['unattempted_count']}). Sum={actual_total}"
@@ -65,10 +43,8 @@ def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
         logging.error(f"Attempt ID {attempt_id}: {error_msg}")
         raise HTTPException(status_code=500, detail=error_msg)
         
-    # Telemetry and other processing...
     telemetry_summary = {}
 
-    # Build Forensic Metadata
     forensic_data = {
         "total_questions": scoring_results["total_count"],
         "attempted_count": scoring_results["attempted_count"],
@@ -103,7 +79,7 @@ def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
         rendering_version="1.0.0",
         evaluation_version="1.0.0",
         telemetry_version="1.0.0",
-        reliability_score=0.0, # Will be updated in async pipeline
+        reliability_score=0.0,
         processing_status="PENDING",
         generated_at=datetime.now(timezone.utc)
     )
@@ -114,58 +90,22 @@ def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
     
     return report
 
-NARRATIVE_TIME_BUDGET_SECONDS = 15
-
-
-def _narrative_within_budget(narrative_input: dict, behavioral_data: dict) -> str:
-    """AI narrative with a hard time budget.
-
-    The report is finished inside the submit request, so a slow AI provider
-    must not hold the student's result hostage. Past the budget the
-    rule-based narrative is used instead.
-    """
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-    from app.services.narrative_service import generate_rule_based_narrative
-
-    pool = ThreadPoolExecutor(max_workers=1)
-    future = pool.submit(generate_performance_narrative, narrative_input, behavioral_data)
-    try:
-        return future.result(timeout=NARRATIVE_TIME_BUDGET_SECONDS)
-    except FutureTimeout:
-        print("AI narrative exceeded its time budget; using the rule-based narrative.")
-        return generate_rule_based_narrative(narrative_input, behavioral_data)
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-
-
 def run_async_cognitive_pipeline(attempt_id: int, user_id: int):
-    """Run the pipeline on its own database session (scripts, repair jobs)."""
-    from app.db.session import SessionLocal
-
-    db = SessionLocal()
-    try:
-        run_cognitive_pipeline(db, attempt_id, user_id)
-    finally:
-        db.close()
-
-
-def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Optional[Report]:
     """
-    Finishes a report: telemetry, cognitive analysis, reliability, narrative,
-    truth check, then the revision queue. Runs inside the submit request so the
-    result does not depend on work that continues after the response is sent.
-    Each layer degrades gracefully; a failure marks the report FAILED so a
-    retry can run it again.
+    Handles heavy cognitive analysis, AI narratives, and mastery updates.
+    Run in background tasks with GRACEFUL DEGRADATION.
     """
     import os
     import time
+    from app.db.session import SessionLocal
     from app.services.cognitive_engine import cognitive_engine
     from app.services.narrative_evaluator import narrative_evaluator
     from app.services.student_longitudinal_profile import create_cognitive_snapshot, update_longitudinal_profile
     from app.core.observability.tracer import trace_execution
     from app.core.pedagogy.reliability_engine import EducationalReliabilityEngine
     from app.services.revision_service import populate_revision_queue_from_attempt
-
+    
+    db = SessionLocal()
     report = None
     try:
         validation_delay = float(os.getenv("REPORT_PIPELINE_DELAY_SECONDS", "0") or 0)
@@ -174,16 +114,13 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
 
         with trace_execution(db=db, module="report_service", function="run_async_cognitive_pipeline") as trace:
             report = db.query(Report).filter(Report.attempt_id == attempt_id).first()
-            if not report:
-                return None
+            if not report: return
 
-            # --- CORE PEDAGOGICAL TRUTH ---
             attempt = report.attempt
             questions = published_question_query(db, attempt.test_id).all()
             answers = attempt.answers
             events = db.query(ExamEvent).filter(ExamEvent.attempt_id == attempt_id).all()
 
-            # 1. Telemetry Reconstruction (Internal Fail-Safe)
             try:
                 from app.core.pedagogy.telemetry_reconstruction import reconstruct_attempt_timeline
                 telemetry = reconstruct_attempt_timeline(events)
@@ -192,7 +129,6 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
                 print(f"Telemetry Reconstruction Failed: {e}")
                 report.telemetry_summary = {"status": "DEGRADED", "error": str(e)}
 
-            # 2. Advanced Cognitive Analysis (Internal Fail-Safe)
             behavioral_data = {}
             try:
                 behavioral = cognitive_engine.analyze_attempt(db, attempt_id)
@@ -202,7 +138,6 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
                 print(f"Cognitive Analysis Failed: {e}")
                 report.behavioral_analysis = {"status": "DEGRADED", "error": str(e)}
 
-            # 3. Reliability Computation
             reliability = EducationalReliabilityEngine.compute_reliability(
                 total_questions=len(questions),
                 answers=answers,
@@ -212,7 +147,6 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
             report.reliability_score = reliability["reliability_score"]
             report.forensic_audit_log = reliability
 
-            # 4. Create Immutable Snapshot (Audit Mode)
             snapshot = []
             for q in questions:
                 ans = next((a for a in answers if a.question_id == q.id), None)
@@ -231,7 +165,6 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
                 })
             report.snapshot_bundle = snapshot
 
-            # 5. AI Narrative Generation (Optional Layer)
             try:
                 narrative_input = {
                     "total_score": report.total_score, 
@@ -241,21 +174,17 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
                     "unattempted_count": report.unattempted_count,
                     "topic_wise_analysis": report.topic_wise_analysis
                 }
-                report.narrative = _narrative_within_budget(narrative_input, behavioral_data)
-                
-                # Narrative Evaluation
+                report.narrative = generate_performance_narrative(narrative_input, behavioral_data)
                 evaluation = narrative_evaluator.evaluate(report.narrative, narrative_input, behavioral_data)
                 report.evaluation_metadata = evaluation.dict()
             except Exception as e:
                 print(f"AI Narrative Generation Failed: {e}")
                 report.narrative = "Analysis complete. AI insights temporarily unavailable."
 
-            # 5. Longitudinal Updates
             create_cognitive_snapshot(db, user_id, attempt_id, behavioral_data)
             update_student_evolution(db, user_id)
             update_longitudinal_profile(db, user_id)
             
-            # 6. Report Truth Validation (Final Integrity Check)
             try:
                 is_valid = verify_report_integrity(report, questions, answers)
                 report.truth_status = "VERIFIED" if is_valid else "FAILED"
@@ -266,7 +195,6 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
             report.processing_status = "COMPLETED"
             db.commit()
             
-            # 7. Populate Revision Queue
             try:
                 populate_revision_queue_from_attempt(db, attempt_id, user_id)
             except Exception as e:
@@ -275,45 +203,29 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
         import traceback
         print(f"Async Pipeline Critical Error: {str(e)}")
         traceback.print_exc()
-        db.rollback()
         if report:
             report.processing_status = "FAILED"
             db.commit()
-    return report
 
 def verify_report_integrity(report: Report, questions: list[Question], answers: list[AttemptAnswer]) -> bool:
-    """
-    Priority 1: Report Truth Validation Layer.
-    Cross-checks all report math against raw data using the ScoringEngine.
-    """
     test = report.attempt.test
     scoring_results = ScoringEngine.calculate_score(test, questions, answers)
-    
-    # 1. Math Check
     if abs(report.total_score - scoring_results["total_score"]) > 0.01:
         print(f"Score Mismatch: {report.total_score} != {scoring_results['total_score']}")
         return False
-        
-    # 2. Accuracy Check
     if abs(report.accuracy - scoring_results["accuracy"]) > 0.01:
         print(f"Accuracy Mismatch: {report.accuracy} != {scoring_results['accuracy']}")
         return False
-        
-    # 3. Counts Check
     if report.correct_count != scoring_results["correct_count"] or \
        report.incorrect_count != scoring_results["incorrect_count"]:
         print(f"Counts Mismatch: C:{report.correct_count}/{scoring_results['correct_count']} I:{report.incorrect_count}/{scoring_results['incorrect_count']}")
         return False
-        
-    # 4. Forensic Metrics Check
     if abs(report.mastery_percentage - scoring_results["mastery_percentage"]) > 0.01:
         print(f"Mastery Mismatch: {report.mastery_percentage} != {scoring_results['mastery_percentage']}")
         return False
-    
     if abs(report.negative_marks - scoring_results["negative_marks"]) > 0.01:
         print(f"Negative Marks Mismatch: {report.negative_marks} != {scoring_results['negative_marks']}")
         return False
-        
     return True
 
 def get_detailed_review(db: Session, attempt_id: int, user_id: int):
@@ -339,7 +251,6 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
         ans = ans_map.get(q.id)
         q_events = event_map.get(q.id, [])
         
-        # Operational Classification (Phase 2)
         interaction_type = "SKIPPED"
         if ans and not ans.is_skipped:
             is_fast = ans.time_taken_seconds < (avg_time * 0.5)
@@ -352,23 +263,26 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
                 if is_fast: interaction_type = "FAST_CORRECT"
                 elif is_slow: interaction_type = "SLOW_CORRECT"
                 else: interaction_type = "STABLE_CORRECT"
-                
                 if has_revisions: interaction_type = "RECOVERY_CORRECT"
             else:
                 if is_fast: interaction_type = "FAST_INCORRECT"
                 elif is_slow: interaction_type = "SLOW_INCORRECT"
                 else: interaction_type = "STABLE_INCORRECT"
-                
                 if is_high_conf: interaction_type = "CONFIDENCE_TRAP"
                 if has_revisions: interaction_type = "REVISION_FAILURE"
 
-        # Forensic Evidence (Phase 3)
         first_view = q_events[0].timestamp if q_events else None
         last_action = q_events[-1].timestamp if q_events else None
         revisions = len([e for e in q_events if e.event_type == "ANSWER_CHANGED"])
-        
+        diag = getattr(q, "diagnostic_json", None)
+        sel_opt_key = (ans.selected_option or "").strip().lower() if ans and ans.selected_option else None
+        sel_diag = None
+        if isinstance(diag, dict) and sel_opt_key:
+            sel_diag = (diag.get("options") or {}).get(sel_opt_key)
+
         review_data.append({
             "id": q.id,
+            "question_number": q.question_number,
             "text_en": q.text_en,
             "text_hi": q.text_hi,
             "options_en": q.options_en,
@@ -376,6 +290,8 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
             "correct_option": q.correct_option,
             "explanation_en": q.explanation_en,
             "explanation_hi": q.explanation_hi,
+            "diagnostic": diag,
+            "selected_option_diagnostic": sel_diag,
             "topic": q.topic.name if q.topic else "General",
             "subject": q.topic.subject.name if q.topic and q.topic.subject else "General",
             "difficulty": getattr(q, 'difficulty', 'MEDIUM'),
@@ -394,29 +310,87 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
         })
     return review_data
 
+def build_diagnostic_and_revision_insights(db: Session, attempt: Attempt, report: Report):
+    """Aggregate error-tag frequencies from wrong answers and attempt-over-attempt revision delta."""
+    questions = published_question_query(db, attempt.test_id).all()
+    q_map = {q.id: q for q in questions}
+    answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt.id).all()
+
+    tag_buckets = {}
+    for ans in answers:
+        if ans.is_skipped or not ans.selected_option or ans.is_correct:
+            continue
+        q = q_map.get(ans.question_id)
+        diag = getattr(q, "diagnostic_json", None) if q else None
+        if not isinstance(diag, dict):
+            continue
+        opt_key = ans.selected_option.strip().lower()
+        opt_diag = (diag.get("options") or {}).get(opt_key) or {}
+        for tag in opt_diag.get("error_tags") or []:
+            bucket = tag_buckets.setdefault(tag, {"tag": tag, "count": 0, "questions": []})
+            bucket["count"] += 1
+            if q and q.question_number is not None:
+                bucket["questions"].append(q.question_number)
+
+    error_tag_summary = sorted(tag_buckets.values(), key=lambda x: (-x["count"], x["tag"]))
+
+    submitted_attempts = (
+        db.query(Attempt)
+        .filter(
+            Attempt.user_id == attempt.user_id,
+            Attempt.test_id == attempt.test_id,
+            Attempt.status == AttemptStatusEnum.SUBMITTED,
+            Attempt.is_deleted == False,
+        )
+        .order_by(Attempt.start_time.asc(), Attempt.id.asc())
+        .all()
+    )
+    history = []
+    current_idx = 0
+    for idx, att in enumerate(submitted_attempts):
+        rep = db.query(Report).filter(Report.attempt_id == att.id, Report.is_deleted == False).first()
+        if not rep:
+            continue
+        if att.id == attempt.id:
+            current_idx = len(history)
+        history.append({
+            "attemptId": str(att.id),
+            "attemptNumber": len(history) + 1,
+            "date": att.start_time.isoformat(),
+            "totalScore": rep.total_score,
+            "accuracy": rep.accuracy,
+            "correctCount": rep.correct_count,
+            "incorrectCount": rep.incorrect_count,
+        })
+
+    prev = history[current_idx - 1] if current_idx > 0 else None
+    revision_comparison = {
+        "attemptNumber": current_idx + 1 if history else 1,
+        "totalAttempts": len(history),
+        "previousAttemptId": prev["attemptId"] if prev else None,
+        "previousScore": prev["totalScore"] if prev else None,
+        "previousAccuracy": prev["accuracy"] if prev else None,
+        "scoreDelta": round(report.total_score - prev["totalScore"], 2) if prev else None,
+        "accuracyDelta": round(report.accuracy - prev["accuracy"], 2) if prev else None,
+        "history": history,
+    }
+    return error_tag_summary, revision_comparison
+
 def get_behavioral_analysis(db: Session, attempt_id: int, user_id: int):
-    # This would typically be part of generate_report or a separate analysis engine
-    # For now, let's just return a template of what we can derive
     attempt = db.query(Attempt).filter(Attempt.id == attempt_id, Attempt.user_id == user_id).first()
     if not attempt: return {}
-    
     answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt_id).all()
-    
     analysis = {
         "guessing_rate": 0,
         "hesitation_index": 0,
         "overconfidence_rate": 0,
         "anxiety_index": 0
     }
-    
     if not answers: return analysis
-    
     blind_guesses = [a for a in answers if a.confidence_level == ConfidenceEnum.BLIND_GUESS]
     sure_wrong = [a for a in answers if a.confidence_level == ConfidenceEnum.HUNDRED_PERCENT and a.is_correct == False]
     long_time_right = [a for a in answers if a.time_taken_seconds > 60 and a.is_correct == True]
-    
     analysis["guessing_rate"] = len(blind_guesses) / len(answers) * 100
     analysis["overconfidence_rate"] = len(sure_wrong) / len(answers) * 100
     analysis["hesitation_index"] = len(long_time_right) / len(answers) * 100
-    
     return analysis
