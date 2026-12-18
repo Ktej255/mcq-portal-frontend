@@ -366,9 +366,15 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
         first_view = q_events[0].timestamp if q_events else None
         last_action = q_events[-1].timestamp if q_events else None
         revisions = len([e for e in q_events if e.event_type == "ANSWER_CHANGED"])
-        
+        diag = getattr(q, "diagnostic_json", None)
+        sel_opt_key = (ans.selected_option or "").strip().lower() if ans and ans.selected_option else None
+        sel_diag = None
+        if isinstance(diag, dict) and sel_opt_key:
+            sel_diag = (diag.get("options") or {}).get(sel_opt_key)
+
         review_data.append({
             "id": q.id,
+            "question_number": q.question_number,
             "text_en": q.text_en,
             "text_hi": q.text_hi,
             "options_en": q.options_en,
@@ -376,6 +382,8 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
             "correct_option": q.correct_option,
             "explanation_en": q.explanation_en,
             "explanation_hi": q.explanation_hi,
+            "diagnostic": diag,
+            "selected_option_diagnostic": sel_diag,
             "topic": q.topic.name if q.topic else "General",
             "subject": q.topic.subject.name if q.topic and q.topic.subject else "General",
             "difficulty": getattr(q, 'difficulty', 'MEDIUM'),
@@ -393,6 +401,73 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
             }
         })
     return review_data
+
+def build_diagnostic_and_revision_insights(db: Session, attempt: Attempt, report: Report):
+    """Aggregate error-tag frequencies from wrong answers and attempt-over-attempt revision delta."""
+    questions = published_question_query(db, attempt.test_id).all()
+    q_map = {q.id: q for q in questions}
+    answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt.id).all()
+
+    tag_buckets = {}
+    for ans in answers:
+        if ans.is_skipped or not ans.selected_option or ans.is_correct:
+            continue
+        q = q_map.get(ans.question_id)
+        diag = getattr(q, "diagnostic_json", None) if q else None
+        if not isinstance(diag, dict):
+            continue
+        opt_key = ans.selected_option.strip().lower()
+        opt_diag = (diag.get("options") or {}).get(opt_key) or {}
+        for tag in opt_diag.get("error_tags") or []:
+            bucket = tag_buckets.setdefault(tag, {"tag": tag, "count": 0, "questions": []})
+            bucket["count"] += 1
+            if q and q.question_number is not None:
+                bucket["questions"].append(q.question_number)
+
+    error_tag_summary = sorted(tag_buckets.values(), key=lambda x: (-x["count"], x["tag"]))
+
+    submitted_attempts = (
+        db.query(Attempt)
+        .filter(
+            Attempt.user_id == attempt.user_id,
+            Attempt.test_id == attempt.test_id,
+            Attempt.status == AttemptStatusEnum.SUBMITTED,
+            Attempt.is_deleted == False,
+        )
+        .order_by(Attempt.start_time.asc(), Attempt.id.asc())
+        .all()
+    )
+    history = []
+    current_idx = 0
+    for att in submitted_attempts:
+        rep = db.query(Report).filter(Report.attempt_id == att.id, Report.is_deleted == False).first()
+        if not rep:
+            continue
+        if att.id == attempt.id:
+            current_idx = len(history)
+        history.append({
+            "attemptId": str(att.id),
+            "attemptNumber": len(history) + 1,
+            "date": att.start_time.isoformat(),
+            "totalScore": rep.total_score,
+            "accuracy": rep.accuracy,
+            "correctCount": rep.correct_count,
+            "incorrectCount": rep.incorrect_count,
+        })
+
+    prev = history[current_idx - 1] if current_idx > 0 else None
+    revision_comparison = {
+        "attemptNumber": current_idx + 1 if history else 1,
+        "totalAttempts": len(history),
+        "previousAttemptId": prev["attemptId"] if prev else None,
+        "previousScore": prev["totalScore"] if prev else None,
+        "previousAccuracy": prev["accuracy"] if prev else None,
+        "scoreDelta": round(report.total_score - prev["totalScore"], 2) if prev else None,
+        "accuracyDelta": round(report.accuracy - prev["accuracy"], 2) if prev else None,
+        "history": history,
+    }
+    return error_tag_summary, revision_comparison
+
 
 def get_behavioral_analysis(db: Session, attempt_id: int, user_id: int):
     # This would typically be part of generate_report or a separate analysis engine
