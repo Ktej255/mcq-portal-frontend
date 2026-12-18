@@ -12,14 +12,12 @@ import {
   FolderTree,
   Gauge,
   GitBranch,
-  GraduationCap,
   Inbox,
   LayoutDashboard,
   Leaf,
   LibraryBig,
   Mail,
   Newspaper,
-  RefreshCcw,
   Route,
   Search,
   UploadCloud,
@@ -28,18 +26,6 @@ import {
 } from "lucide-react";
 
 import type { ExamCode } from "@/lib/exams/examRoutes";
-
-/**
- * Single source of truth for the student section navigation + route gating.
- *
- * The student portal standardises on the warm "Sarit Classes" palette
- * (see globals.css --sl-* tokens):
- *   paper   #f7f4ee   surface #fffdf8   ink     #13251d
- *   primary #1a3a2a   emerald #1d9e75   border  #dcd5c7
- *
- * Both the dashboard shell layout and the UPSC layout consume the route
- * sets below so the two files can no longer drift out of sync.
- */
 
 export const CANONICAL_STUDENT_HOME = "/upsc";
 
@@ -60,11 +46,6 @@ export type StudentNavSection = {
   items: StudentNavItem[];
 };
 
-/**
- * Routes that are NOT student-facing. They render the admin/operator shell
- * and are gated behind the ADMIN role in the UPSC layout. Centralised here so
- * the dashboard layout and the UPSC layout share one definition.
- */
 export const operatorRoutes = new Set<string>([
   "/upsc/prelims-2026-audit",
   "/upsc/prelims-2026-audit-v2",
@@ -82,22 +63,8 @@ export const operatorRoutes = new Set<string>([
   "/upsc/source-library",
 ]);
 
-/**
- * Subjects that are not yet open to students. They appear in the sidebar as
- * locked entries (with a "Soon" badge) instead of dead links into an
- * ADMIN-only wall.
- *
- * NOTE: The 7 GS subjects have been removed from this array and moved to
- * `lockedSubjectNavItems` so they are visible to students with "Coming Soon"
- * badges rather than admin-gated. See Requirement 11.2.
- */
 export const futureSubjectPrefixes: string[] = [];
 
-/**
- * Where an MCQ practice link should go. The question bank builder is an
- * operator page, so students following it were bounced away; they practise in
- * the subject's MCQ lab instead.
- */
 export function practiceHrefFor(isAdmin: boolean, subjectSlug = "geography", adminHref?: string) {
   if (isAdmin) return adminHref ?? `/upsc/question-bank?subject=${subjectSlug}`;
   return `/upsc/${subjectSlug || "geography"}/lms/practice`;
@@ -105,7 +72,6 @@ export function practiceHrefFor(isAdmin: boolean, subjectSlug = "geography", adm
 
 export function isOperatorRoute(pathname: string) {
   if (operatorRoutes.has(pathname)) return true;
-  // Also match sub-paths of operator routes (e.g. /upsc/content-preview/galaxies)
   for (const route of operatorRoutes) {
     if (pathname.startsWith(`${route}/`)) return true;
   }
@@ -114,11 +80,6 @@ export function isOperatorRoute(pathname: string) {
   );
 }
 
-/** Locked subjects rendered as disabled "Soon" entries in the sidebar.
- *  These 7 GS subjects are visible to students with "Coming Soon" badges
- *  but not navigable. They have been removed from `futureSubjectPrefixes`
- *  (which admin-gates routes) and instead shown here as locked nav items.
- *  See Requirement 11.1, 11.2. */
 export const lockedSubjectNavItems: StudentNavItem[] = [
   { name: "Polity & Governance", href: "/upsc/polity-governance", icon: Compass, locked: true },
   { name: "Economy", href: "/upsc/economy", icon: Compass, locked: true },
@@ -129,21 +90,13 @@ export const lockedSubjectNavItems: StudentNavItem[] = [
   { name: "Internal Security & Society", href: "/upsc/internal-security-society", icon: Compass, locked: true },
 ];
 
-/** Subjects that already have their own nav entry (not part of "More subjects"). */
 const primarySubjectSlugs = new Set(["geography"]);
 
-/**
- * "More subjects" entries for the sidebar. `subjects` is the API subject list
- * for the student's exam. For UPSC the static list above stays as it is (so
- * nothing disappears) and only subjects the API adds are appended; for any
- * other exam the API list is used as is. With no API list, the static list.
- */
 export function subjectNavItemsFor(
   subjects: { slug: string; name: string; exam?: string }[] | null,
   exam: ExamCode = "upsc",
 ): StudentNavItem[] {
   if (exam !== "upsc") {
-    // NEET / JEE: only the API list, linking into the exam's own routes.
     return (subjects ?? []).map((s) => ({
       name: s.name.replace(new RegExp(`^${exam}\\s+`, "i"), ""),
       slug: s.slug,
@@ -162,119 +115,36 @@ export function subjectNavItemsFor(
   return [...lockedSubjectNavItems, ...fromApi.filter((item) => !known.has(item.href))];
 }
 
-/** Navigation shown to students. */
+/** Navigation shown to students (Method 1 focused Prelims + Results + Phase 2 Mains). */
 export const studentNavSections: StudentNavSection[] = [
   {
-    label: "Study",
+    label: "Prelims 2027",
     items: [
       {
-        name: "Study",
-        href: "/upsc/study",
-        icon: Search,
-        match: (pathname) => pathname.startsWith("/upsc/study"),
-      },
-      {
-        name: "My books",
-        href: "/upsc/books",
-        icon: BookOpen,
-        match: (pathname) => pathname.startsWith("/upsc/books"),
-      },
-      {
-        name: "Wellbeing",
-        href: "/upsc/wellbeing",
-        icon: Leaf,
-        match: (pathname) => pathname.startsWith("/upsc/wellbeing"),
-      },
-      {
-        name: "Today",
-        href: "/upsc",
-        icon: CalendarCheck,
-        match: (pathname) =>
-          pathname === "/upsc" || pathname === "/upsc/daily-command" || pathname === "/dashboard",
-      },
-      {
-        name: "Current Affairs",
-        href: "/upsc/current-affairs",
-        icon: Newspaper,
-        match: (pathname) => pathname.startsWith("/upsc/current-affairs"),
-      },
-      {
-        name: "GS",
-        href: "/upsc/geography/lms",
-        icon: Compass,
-        // Study-map surfaces only. Practice, Readiness and the revision plan
-        // have their own entries below, so marking GS active on those pages
-        // would highlight two destinations at once.
-        match: (pathname) =>
-          pathname === "/upsc/geography" ||
-          pathname === "/upsc/geography/lms" ||
-          pathname === "/upsc/geography/lms/syllabus" ||
-          pathname.startsWith("/upsc/geography/lms/topic") ||
-          pathname.startsWith("/upsc/geography/lms/onboarding"),
-      },
-      {
-        name: "Yearly Planner",
-        href: "/upsc/yearly-planner",
-        icon: FolderTree,
-        match: (pathname) => pathname.startsWith("/upsc/yearly-planner"),
-      },
-      {
-        name: "Optional",
-        href: "/upsc/optional-subjects",
-        icon: GraduationCap,
-        match: (pathname) => pathname.startsWith("/upsc/optional-subjects"),
-      },
-      {
-        name: "Practice",
-        href: "/practice",
+        name: "Assigned MCQs",
+        href: "/simulation/lobby",
         icon: ClipboardCheck,
-        // /practice redirects into the Geography MCQ Lab, so the nav item must
-        // stay active on the destination the learner actually lands on.
         match: (pathname) =>
-          pathname.startsWith("/practice") ||
-          pathname.startsWith("/upsc/geography/lms/practice"),
+          pathname.startsWith("/simulation") || pathname.startsWith("/exam"),
       },
-    ],
-  },
-  {
-    label: "Account",
-    items: [
       {
-        // The server-backed "what UPSC asks vs what you covered" dashboard is
-        // the real report for a beta learner. The legacy /reports page reads
-        // local storage from the old exam flow and stays reachable by URL only.
-        name: "Readiness",
-        href: "/upsc/geography/lms/gaps",
+        name: "My Results",
+        href: "/history",
         icon: BarChart3,
-        match: (pathname) => pathname.startsWith("/upsc/geography/lms/gaps"),
+        match: (pathname) =>
+          pathname.startsWith("/history") || pathname.startsWith("/reports"),
       },
       {
-        // Due Day 3/7/21 revisits are listed at the top of Today's plan. The
-        // legacy /revision queue is fed only by full-exam attempts, so pointing
-        // learners there produced an empty page while revisits were due.
-        name: "Revision",
-        href: "/upsc/geography/lms/planner",
-        icon: RefreshCcw,
-        match: (pathname) =>
-          pathname.startsWith("/upsc/geography/lms/planner") ||
-          pathname.startsWith("/upsc/geography/lms/retro"),
-      },
-      {
-        name: "Billing",
-        href: "/upsc/billing",
-        icon: BadgeIndianRupee,
-        match: (pathname) =>
-          pathname.startsWith("/upsc/billing") || pathname.startsWith("/upsc/pricing"),
+        name: "Mains (Phase 2)",
+        href: "/upsc/answer-upload",
+        icon: UploadCloud,
+        locked: true,
+        match: (pathname) => pathname.startsWith("/upsc/answer-upload"),
       },
     ],
   },
 ];
 
-/**
- * Navigation on /neet and /jee. UPSC-only features (Current Affairs, Optional
- * subjects, GS, answer upload / Mains, prelims pages, UPSC billing) are left
- * out; Study, My books and Wellbeing stay, under the exam's own prefix.
- */
 export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
   if (exam === "upsc") return studentNavSections;
   const base = `/${exam}`;
@@ -306,7 +176,6 @@ export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
   ];
 }
 
-/** Admin/operator navigation (unchanged behaviour, centralised here). */
 export const adminNavItems: StudentNavItem[] = [
   { name: "Admin Console", href: "/admin/dashboard", icon: LayoutDashboard },
   { name: "Yearly Planner", href: "/upsc/yearly-planner", icon: FolderTree },
