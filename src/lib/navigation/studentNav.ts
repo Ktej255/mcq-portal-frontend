@@ -1,6 +1,7 @@
 import {
-  Activity,
+  ClipboardList,
   BadgeIndianRupee,
+  BookOpen,
   BarChart3,
   CalendarCheck,
   ClipboardCheck,
@@ -11,17 +12,20 @@ import {
   FolderTree,
   Gauge,
   GitBranch,
-  GraduationCap,
+  Inbox,
   LayoutDashboard,
+  Leaf,
   LibraryBig,
-  ListChecks,
+  Mail,
   Newspaper,
-  RefreshCcw,
   Route,
-  ShieldAlert,
+  Search,
   UploadCloud,
+  UserCheck,
   type LucideIcon,
 } from "lucide-react";
+
+import type { ExamCode } from "@/lib/exams/examRoutes";
 
 export const CANONICAL_STUDENT_HOME = "/upsc";
 
@@ -29,7 +33,11 @@ export type StudentNavItem = {
   name: string;
   href: string;
   icon: LucideIcon;
+  /** Subject slug, for subject entries whose href does not end with it. */
+  slug?: string;
+  /** When set, the item is shown but disabled with a "Soon" badge. */
   locked?: boolean;
+  /** Matched against the current pathname to drive the active state. */
   match?: (pathname: string, tab: string | null) => boolean;
 };
 
@@ -49,18 +57,18 @@ export const operatorRoutes = new Set<string>([
   "/upsc/content-command",
   "/upsc/content-coverage",
   "/upsc/revision-command",
-  "/upsc/geography/testing",
-  "/upsc/geography/animation-studio",
-  "/upsc/geography/continue",
   "/upsc/geography/intro",
-  "/upsc/geography/pilot",
-  "/upsc/geography/production-check",
   "/upsc/content-preview",
   "/upsc/question-bank",
   "/upsc/source-library",
 ]);
 
 export const futureSubjectPrefixes: string[] = [];
+
+export function practiceHrefFor(isAdmin: boolean, subjectSlug = "geography", adminHref?: string) {
+  if (isAdmin) return adminHref ?? `/upsc/question-bank?subject=${subjectSlug}`;
+  return `/upsc/${subjectSlug || "geography"}/lms/practice`;
+}
 
 export function isOperatorRoute(pathname: string) {
   if (operatorRoutes.has(pathname)) return true;
@@ -81,6 +89,31 @@ export const lockedSubjectNavItems: StudentNavItem[] = [
   { name: "Disaster Management", href: "/upsc/disaster-management", icon: Compass, locked: true },
   { name: "Internal Security & Society", href: "/upsc/internal-security-society", icon: Compass, locked: true },
 ];
+
+const primarySubjectSlugs = new Set(["geography"]);
+
+export function subjectNavItemsFor(
+  subjects: { slug: string; name: string; exam?: string }[] | null,
+  exam: ExamCode = "upsc",
+): StudentNavItem[] {
+  if (exam !== "upsc") {
+    return (subjects ?? []).map((s) => ({
+      name: s.name.replace(new RegExp(`^${exam}\\s+`, "i"), ""),
+      slug: s.slug,
+      href: `/${exam}/${s.slug}/lms`,
+      icon: Compass,
+      locked: true,
+    }));
+  }
+  if (!subjects || subjects.length === 0) return lockedSubjectNavItems;
+  const fromApi: StudentNavItem[] = subjects
+    .filter((s) => !primarySubjectSlugs.has(s.slug))
+    .map((s) => ({ name: s.name, href: `/upsc/${s.slug}`, icon: Compass, locked: true }));
+  const isUpsc = subjects.every((s) => !s.exam || s.exam === "upsc");
+  if (!isUpsc) return fromApi;
+  const known = new Set(lockedSubjectNavItems.map((item) => item.href));
+  return [...lockedSubjectNavItems, ...fromApi.filter((item) => !known.has(item.href))];
+}
 
 /** Navigation shown to students (Method 1 focused Prelims + Results + Phase 2 Mains). */
 export const studentNavSections: StudentNavSection[] = [
@@ -112,9 +145,39 @@ export const studentNavSections: StudentNavSection[] = [
   },
 ];
 
+export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
+  if (exam === "upsc") return studentNavSections;
+  const base = `/${exam}`;
+  return [
+    {
+      label: "Study",
+      items: [
+        { name: "Home", href: base, icon: CalendarCheck, match: (pathname) => pathname === base },
+        {
+          name: "Study",
+          href: `${base}/study`,
+          icon: Search,
+          match: (pathname) => pathname.startsWith(`${base}/study`),
+        },
+        {
+          name: "My books",
+          href: `${base}/books`,
+          icon: BookOpen,
+          match: (pathname) => pathname.startsWith(`${base}/books`),
+        },
+        {
+          name: "Wellbeing",
+          href: `${base}/wellbeing`,
+          icon: Leaf,
+          match: (pathname) => pathname.startsWith(`${base}/wellbeing`),
+        },
+      ],
+    },
+  ];
+}
+
 export const adminNavItems: StudentNavItem[] = [
   { name: "Admin Console", href: "/admin/dashboard", icon: LayoutDashboard },
-  { name: "Launch Plan", href: "/admin/launch-plan", icon: CalendarCheck },
   { name: "Yearly Planner", href: "/upsc/yearly-planner", icon: FolderTree },
   { name: "Pricing", href: "/upsc/pricing", icon: BadgeIndianRupee },
   { name: "Syllabus/PYQ", href: "/upsc/source-library", icon: LibraryBig },
@@ -124,10 +187,13 @@ export const adminNavItems: StudentNavItem[] = [
   { name: "2026 Showcase", href: "/upsc/prelims-2026-showcase", icon: BarChart3 },
   { name: "PYQ Import", href: "/admin/pyq-import", icon: FileInput },
   { name: "Current Affairs", href: "/upsc/current-affairs", icon: Newspaper },
-  { name: "Feature Inventory", href: "/admin/feature-inventory", icon: ListChecks },
-  { name: "Prelims V2", href: "/admin/prelims-audit-v2", icon: FileSearch },
   { name: "Current Affairs CMS", href: "/admin/cms", icon: Newspaper },
+  { name: "Prelims V2", href: "/admin/prelims-audit-v2", icon: FileSearch },
+  { name: "Tests", href: "/admin/tests", icon: ClipboardList },
   { name: "Question Bank", href: "/admin/questions", icon: Database },
   { name: "Bulk Upload", href: "/admin/questions/bulk", icon: UploadCloud },
-  { name: "Integrity Logs", href: "/admin/integrity", icon: ShieldAlert },
+  { name: "Leads", href: "/admin/leads", icon: Mail },
+  { name: "Beta access", href: "/admin/beta-access", icon: UserCheck },
+  { name: "Content studio", href: "/admin/content", icon: BookOpen },
+  { name: "Content requests", href: "/admin/content-requests", icon: Inbox },
 ];
