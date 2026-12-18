@@ -115,31 +115,32 @@ export function DashboardSidebar({ isAdmin = false, isOpen = false, onClose }: S
         </div>
 
         <div className="flex-1 space-y-7 overflow-y-auto px-4 py-4">
+          {studentNavSectionsFor(exam).map((section) => (
+            <div key={section.label} className="space-y-1">
+              <p className="mb-3 px-4 text-[10px] font-black uppercase tracking-[0.2em] text-[#7b7469]">
+                {section.label}
+              </p>
+              <nav aria-label={section.label} className="space-y-1">{section.items.map(renderNavLink)}</nav>
+            </div>
+          ))}
+
           {hasMasterAccess ? (
-            <div className="space-y-1">
-              <p className="mb-3 px-4 text-[10px] font-black uppercase tracking-[0.2em] text-[#7b7469]">Operator</p>
+            <div className="space-y-1 border-t border-[#e5dfd3] pt-5">
+              <p className="mb-3 px-4 text-[10px] font-black uppercase tracking-[0.2em] text-[#1d9e75]">
+                Master QA (Only You)
+              </p>
               <nav aria-label="Operator navigation" className="space-y-1">{adminNavItems.map(renderNavLink)}</nav>
             </div>
           ) : (
-            <>
-              {studentNavSectionsFor(exam).map((section) => (
-                <div key={section.label} className="space-y-1">
-                  <p className="mb-3 px-4 text-[10px] font-black uppercase tracking-[0.2em] text-[#7b7469]">
-                    {section.label}
-                  </p>
-                  <nav aria-label={section.label} className="space-y-1">{section.items.map(renderNavLink)}</nav>
-                </div>
-              ))}
-
+            <div className="space-y-1">
+              <p className="mb-3 px-4 text-[10px] font-black uppercase tracking-[0.2em] text-[#7b7469]">
+                More subjects
+              </p>
               <div className="space-y-1">
-                <p className="mb-3 px-4 text-[10px] font-black uppercase tracking-[0.2em] text-[#7b7469]">
-                  More subjects
-                </p>
-                <div className="space-y-1">
-                  {subjectNavItems.map((item) =>
-                    openSubjectSlugs.has(subjectSlug(item)) ? (
-                      renderNavLink(item)
-                    ) : (
+                {subjectNavItems.map((item) =>
+                  openSubjectSlugs.has(subjectSlug(item)) ? (
+                    renderNavLink(item)
+                  ) : (
                     <div
                       key={item.name}
                       aria-disabled="true"
@@ -152,11 +153,10 @@ export function DashboardSidebar({ isAdmin = false, isOpen = false, onClose }: S
                         Soon
                       </span>
                     </div>
-                    ),
-                  )}
-                </div>
+                  ),
+                )}
               </div>
-            </>
+            </div>
           )}
         </div>
 
@@ -170,7 +170,7 @@ export function DashboardSidebar({ isAdmin = false, isOpen = false, onClose }: S
                 <div>
                   <p className="text-sm font-black text-[#13251d]">Master Pass</p>
                   <p className="mt-1 text-xs font-bold leading-5 text-[#476258]">
-                    Unlock the operator view and seed the UPSC profile for flow checks.
+                    You see the exact student tabs above plus every published paper (EN &amp; HI).
                   </p>
                 </div>
               </div>
@@ -180,7 +180,7 @@ export function DashboardSidebar({ isAdmin = false, isOpen = false, onClose }: S
                 onClick={openMasterPass}
                 className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-md bg-[#1a3a2a] px-3 text-xs font-black uppercase tracking-[0.12em] text-white transition hover:bg-[#10291d]"
               >
-                One Pass
+                Admin Console
               </button>
             </div>
           ) : null}
