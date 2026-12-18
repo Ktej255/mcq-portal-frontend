@@ -478,19 +478,19 @@ function ExamInterface() {
             )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-6 md:p-8 lg:p-12">
-            <div className="max-w-4xl mx-auto space-y-8">
+          <div className="flex-1 overflow-y-auto bg-[#fcf9f2] p-4 sm:p-6 md:p-8">
+            <div className="max-w-3xl mx-auto rounded-2xl border border-[#e2ddd1] bg-white p-5 sm:p-7 md:p-8 shadow-sm space-y-6">
               
               {/* Question Meta */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-100 dark:border-zinc-800 pb-6 mt-8">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#ece7dc] pb-4">
                 <div className="flex items-center gap-4">
                   <div className="flex flex-col">
                     <span className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-400 mb-1">Current Question</span>
                     <div className="flex items-center gap-3">
-                      <Badge variant="secondary" className="h-8 px-3 text-sm font-black bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 rounded-lg">
-                        {currentQuestionIndex + 1}
+                      <Badge variant="secondary" className="h-8 px-3 text-sm font-bold bg-[#1a3a2a] text-white rounded-lg">
+                        Q{currentQuestionIndex + 1}
                       </Badge>
-                      <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">{question.subject}</span>
+                      <span className="text-sm font-semibold text-[#13251d]">{question.subject}</span>
                     </div>
                   </div>
                 </div>
@@ -521,12 +521,12 @@ function ExamInterface() {
               </div>
 
               {/* Question Body */}
-              <div className="py-12">
-                <div className="text-xl md:text-2xl font-medium leading-[1.6] tracking-tight text-zinc-900 dark:text-zinc-100">
+              <div className="py-2">
+                <div className="font-sans text-[16px] md:text-[17px] font-medium leading-[1.7] text-[#13251d]">
                   <BilingualText 
                     textEn={question.textEn} 
                     textHi={question.textHi} 
-                    hybridContainerClassName="space-y-8"
+                    hybridContainerClassName="space-y-4"
                     className="block"
                   />
                 </div>
@@ -546,20 +546,20 @@ function ExamInterface() {
                       <Label
                         key={opt.id}
                         htmlFor={opt.id}
-                        className={`flex items-start gap-4 p-4 rounded-xl border-2 cursor-pointer transition-all ${
+                        className={`flex items-start gap-3.5 p-4 rounded-xl border cursor-pointer transition-colors ${
                           isSelected 
-                            ? 'border-primary bg-primary/5 shadow-sm' 
-                            : 'border-muted hover:border-primary/50 hover:bg-accent/50'
+                            ? 'border-[#1a3a2a] bg-[#eef5f1]' 
+                            : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
                         }`}
                       >
-                        <RadioGroupItem value={opt.id} id={opt.id} className="mt-1" />
-                        <div className="flex gap-4 flex-1">
-                          <span className="font-bold text-muted-foreground w-6 text-center">{letters[idx]}.</span>
-                          <div className="flex-1">
+                        <RadioGroupItem value={opt.id} id={opt.id} className="mt-1 shrink-0" />
+                        <div className="flex items-start gap-3 flex-1 min-w-0 font-sans text-[15px] md:text-[16px] font-normal leading-[1.6] text-[#13251d]">
+                          <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-bold ${isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'}`}>{letters[idx]}</span>
+                          <div className="flex-1 min-w-0">
                             <BilingualText 
                               textEn={opt.textEn} 
                               textHi={opt.textHi} 
-                              className="font-medium"
+                              className="font-normal"
                             />
                           </div>
                         </div>
@@ -571,12 +571,8 @@ function ExamInterface() {
 
               {/* Confidence Engine */}
               {currentAnswer?.selectedOptionId && (
-                <div className="pt-8 border-t mt-8 animate-in fade-in slide-in-from-bottom-4">
-                  <div className="bg-muted/30 rounded-xl p-6 border border-primary/10">
-                    <div className="flex items-center gap-2 mb-4">
-                      <Target className="w-5 h-5 text-primary" />
-                      <h3 className="font-semibold">Cognitive Confidence</h3>
-                    </div>
+                <div className="pt-5 border-t border-[#ece7dc]">
+                  <div className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-4 sm:p-5">
                     <ConfidenceSelector 
                       selected={currentAnswer.confidence} 
                       onSelect={handleConfidenceSelect} 
@@ -588,7 +584,7 @@ function ExamInterface() {
           </div>
 
           {/* Bottom Actions */}
-          <div className="sticky bottom-0 border-t bg-background p-3 md:p-4 shadow-[0_-10px_20px_-5px_rgba(0,0,0,0.05)] z-30">
+          <div className="sticky bottom-0 border-t border-[#e2ddd1] bg-white p-3 md:p-4 z-30">
             <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
               <div className="flex items-center gap-2">
                 <Button 
@@ -643,7 +639,7 @@ function ExamInterface() {
                     variant="default"
                     size="sm"
                     onClick={() => setShowReview(true)}
-                    className="h-11 px-5 sm:px-8 bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg font-bold"
+                    className="h-11 px-5 sm:px-8 bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
                   >
                     <CheckCircle2 className="w-4 h-4 mr-2" />
                     SUBMIT ATTEMPT
@@ -653,7 +649,7 @@ function ExamInterface() {
                     variant="default" 
                     size="sm"
                     onClick={handleNext}
-                    className="h-11 px-5 sm:px-8 shadow-md"
+                    className="h-11 px-5 sm:px-8 bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
                   >
                     Next
                     <ChevronRight className="w-4 h-4 ml-2" />
