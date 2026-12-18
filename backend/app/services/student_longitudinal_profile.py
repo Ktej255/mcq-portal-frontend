@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from statistics import mean, pstdev
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.domain import (
     Attempt,
@@ -78,10 +78,12 @@ def _confidence_metrics(answers: list[AttemptAnswer]) -> dict[str, float]:
     }
 
 
-def _attempt_point(db: Session, report: Report) -> dict[str, Any]:
+def _build_attempt_point(
+    report: Report,
+    answers: list[AttemptAnswer],
+    events: list[ExamEvent],
+) -> dict[str, Any]:
     attempt = report.attempt
-    answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == report.attempt_id).all()
-    events = db.query(ExamEvent).filter(ExamEvent.attempt_id == report.attempt_id).order_by(ExamEvent.timestamp.asc()).all()
     confidence = _confidence_metrics(answers)
     timeline = reconstruct_attempt_timeline(events)
     reliability = attempt_reliability_profile(answers, events, {
@@ -110,6 +112,12 @@ def _attempt_point(db: Session, report: Report) -> dict[str, Any]:
     }
 
 
+def _attempt_point(db: Session, report: Report) -> dict[str, Any]:
+    answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == report.attempt_id).all()
+    events = db.query(ExamEvent).filter(ExamEvent.attempt_id == report.attempt_id).order_by(ExamEvent.timestamp.asc()).all()
+    return _build_attempt_point(report, answers, events)
+
+
 def learning_velocity(points: list[dict[str, Any]]) -> dict[str, Any]:
     accuracies = [point["accuracy"] for point in points]
     scores = [point["score"] for point in points]
@@ -118,7 +126,6 @@ def learning_velocity(points: list[dict[str, Any]]) -> dict[str, Any]:
     recovery_velocity = _safe_mean(recent) - _safe_mean(earlier) if earlier and recent else 0.0
     stabilization = len(accuracies) >= 4 and _volatility(accuracies[-3:]) < _volatility(accuracies[:-1])
     
-    # Calculate most recent delta
     accuracy_delta = 0.0
     trend = "STABLE"
     if len(accuracies) >= 2:
@@ -282,14 +289,37 @@ def adaptive_recommendation_context(profile: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_student_longitudinal_profile(db: Session, user_id: int) -> dict[str, Any]:
+    # Cap to latest 10 attempts and batch-fetch answers/events in 2 queries total
+    # so submit stays fast even after many retakes.
     reports = (
         db.query(Report)
+        .options(joinedload(Report.attempt))
         .join(Attempt)
         .filter(Attempt.user_id == user_id)
-        .order_by(Report.generated_at.asc())
+        .order_by(Report.generated_at.desc())
+        .limit(10)
         .all()
     )
-    points = [_attempt_point(db, report) for report in reports]
+    reports.reverse()
+
+    attempt_ids = [r.attempt_id for r in reports]
+    answers_by_attempt: dict[int, list[AttemptAnswer]] = defaultdict(list)
+    events_by_attempt: dict[int, list[ExamEvent]] = defaultdict(list)
+    if attempt_ids:
+        for ans in db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id.in_(attempt_ids)).all():
+            answers_by_attempt[ans.attempt_id].append(ans)
+        for ev in (
+            db.query(ExamEvent)
+            .filter(ExamEvent.attempt_id.in_(attempt_ids))
+            .order_by(ExamEvent.timestamp.asc())
+            .all()
+        ):
+            events_by_attempt[ev.attempt_id].append(ev)
+
+    points = [
+        _build_attempt_point(report, answers_by_attempt[report.attempt_id], events_by_attempt[report.attempt_id])
+        for report in reports
+    ]
     profile = {
         "user_id": user_id,
         "generated_at": datetime.now(timezone.utc).isoformat(),

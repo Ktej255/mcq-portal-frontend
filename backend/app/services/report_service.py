@@ -1,4 +1,4 @@
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from fastapi import HTTPException
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -8,6 +8,17 @@ from app.services.longitudinal_service import update_student_evolution
 from app.services.domain_contracts import detect_analytics_anomalies
 from app.services.scoring_engine import ScoringEngine
 from app.services.test_engine_service import published_question_query
+
+
+def _load_questions_with_taxonomy(db: Session, test_id: int) -> list[Question]:
+    """Load published questions with topic & subject eager-loaded in a single query."""
+    return (
+        published_question_query(db, test_id)
+        .options(joinedload(Question.topic).joinedload(Topic.subject))
+        .order_by(Question.question_number.asc())
+        .all()
+    )
+
 
 def _closing_time(attempt: Attempt) -> datetime:
     """When the attempt ended: now, but never later than its time limit.
@@ -41,10 +52,8 @@ def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
         return existing_report
 
     test = attempt.test
-    questions = published_question_query(db, test.id).all()
+    questions = _load_questions_with_taxonomy(db, test.id)
     answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt_id).all()
-    
-    ans_map = {ans.question_id: ans for ans in answers}
     
     scoring_results = ScoringEngine.calculate_score(test, questions, answers)
     
@@ -179,7 +188,7 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
 
             # --- CORE PEDAGOGICAL TRUTH ---
             attempt = report.attempt
-            questions = published_question_query(db, attempt.test_id).all()
+            questions = _load_questions_with_taxonomy(db, attempt.test_id)
             answers = attempt.answers
             events = db.query(ExamEvent).filter(ExamEvent.attempt_id == attempt_id).all()
 
@@ -213,9 +222,10 @@ def run_cognitive_pipeline(db: Session, attempt_id: int, user_id: int) -> Option
             report.forensic_audit_log = reliability
 
             # 4. Create Immutable Snapshot (Audit Mode)
+            ans_map = {a.question_id: a for a in answers}
             snapshot = []
             for q in questions:
-                ans = next((a for a in answers if a.question_id == q.id), None)
+                ans = ans_map.get(q.id)
                 snapshot.append({
                     "id": q.id,
                     "question_number": q.question_number,
@@ -321,7 +331,7 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
     if not attempt:
         raise HTTPException(status_code=404, detail="Attempt not found")
         
-    questions = published_question_query(db, attempt.test_id).all()
+    questions = _load_questions_with_taxonomy(db, attempt.test_id)
     answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt_id).all()
     events = db.query(ExamEvent).filter(ExamEvent.attempt_id == attempt_id).order_by(ExamEvent.timestamp.asc()).all()
     
@@ -404,7 +414,7 @@ def get_detailed_review(db: Session, attempt_id: int, user_id: int):
 
 def build_diagnostic_and_revision_insights(db: Session, attempt: Attempt, report: Report):
     """Aggregate error-tag frequencies from wrong answers and attempt-over-attempt revision delta."""
-    questions = published_question_query(db, attempt.test_id).all()
+    questions = _load_questions_with_taxonomy(db, attempt.test_id)
     q_map = {q.id: q for q in questions}
     answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt.id).all()
 
@@ -437,10 +447,19 @@ def build_diagnostic_and_revision_insights(db: Session, attempt: Attempt, report
         .order_by(Attempt.start_time.asc(), Attempt.id.asc())
         .all()
     )
+    attempt_ids = [a.id for a in submitted_attempts]
+    reports_by_attempt = {
+        r.attempt_id: r
+        for r in db.query(Report).filter(
+            Report.attempt_id.in_(attempt_ids),
+            Report.is_deleted == False,
+        ).all()
+    } if attempt_ids else {}
+
     history = []
     current_idx = 0
     for att in submitted_attempts:
-        rep = db.query(Report).filter(Report.attempt_id == att.id, Report.is_deleted == False).first()
+        rep = reports_by_attempt.get(att.id)
         if not rep:
             continue
         if att.id == attempt.id:
@@ -470,8 +489,6 @@ def build_diagnostic_and_revision_insights(db: Session, attempt: Attempt, report
 
 
 def get_behavioral_analysis(db: Session, attempt_id: int, user_id: int):
-    # This would typically be part of generate_report or a separate analysis engine
-    # For now, let's just return a template of what we can derive
     attempt = db.query(Attempt).filter(Attempt.id == attempt_id, Attempt.user_id == user_id).first()
     if not attempt: return {}
     
