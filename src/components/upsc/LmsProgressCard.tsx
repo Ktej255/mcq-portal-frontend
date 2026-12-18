@@ -5,16 +5,16 @@ import Link from "next/link";
 import { AlertCircle, BarChart3, RefreshCw, Target } from "lucide-react";
 import { gsLmsService } from "@/services/api/gsLmsService";
 import type { ProgressOut, ReadinessOut } from "@/services/api/gsLmsService";
+import { dashboardService, type PerformanceReport } from "@/services/api/dashboardService";
 import { useApiConfig } from "@/lib/hooks/useApi";
+import { DiagnosticAttemptReport } from "@/components/upsc/DiagnosticAttemptReport";
 
 /**
  * LMS Progress Card — shown at top of the Reports page.
- * Fetches real backend data (getProgress + getReadiness) and displays
- * overall completion, per-mega-topic progress, and the demand-weighted
- * readiness summary. It never turns missing evidence into a weak-area claim.
- *
- * Additive: placed above existing localStorage-based reports.
- * Falls back gracefully if backend unreachable.
+ * When `?attemptId=...` is present in the URL, also renders the full
+ * in-depth Prelims diagnostic report (Revision Progress, Topic Coverage,
+ * Confidence Calibration, Error-Tag Diagnosis, and Question-by-Question
+ * per-option wrong-choice logic).
  */
 export function LmsProgressCard() {
   const { isLoaded, isSignedIn } = useApiConfig();
@@ -22,6 +22,54 @@ export function LmsProgressCard() {
   const [readiness, setReadiness] = useState<ReadinessOut | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const [activeAttemptId, setActiveAttemptId] = useState<string | null>(null);
+  const [diagReport, setDiagReport] = useState<PerformanceReport | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagError, setDiagError] = useState<string | null>(null);
+
+  // Track ?attemptId= in URL (including history.replaceState updates from the reports list)
+  useEffect(() => {
+    const sync = () => {
+      if (typeof window === "undefined") return;
+      const id = new URLSearchParams(window.location.search).get("attemptId");
+      setActiveAttemptId((prev) => (prev === id ? prev : id));
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    const interval = window.setInterval(sync, 400);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const fetchDiagReport = useCallback((attemptId: string) => {
+    setDiagLoading(true);
+    setDiagError(null);
+    dashboardService
+      .getReport(attemptId)
+      .then((rep) => {
+        setDiagReport(rep);
+      })
+      .catch(() => {
+        setDiagReport(null);
+        setDiagError("In-depth diagnostic report could not be loaded. Please retry.");
+      })
+      .finally(() => {
+        setDiagLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!activeAttemptId || !isLoaded || !isSignedIn) {
+      setDiagReport(null);
+      setDiagError(null);
+      setDiagLoading(false);
+      return;
+    }
+    fetchDiagReport(activeAttemptId);
+  }, [activeAttemptId, isLoaded, isSignedIn, fetchDiagReport]);
 
   const fetchLmsData = useCallback(() => {
     if (!isLoaded || !isSignedIn) {
@@ -31,12 +79,8 @@ export function LmsProgressCard() {
     setLoading(true);
     setFetchError(null);
     Promise.all([
-      gsLmsService.getProgress("geography").catch((err) => {
-        throw err;
-      }),
-      gsLmsService.getReadiness("geography", { persist: false }).catch((err) => {
-        throw err;
-      }),
+      gsLmsService.getProgress("geography"),
+      gsLmsService.getReadiness("geography", { persist: false }),
     ])
       .then(([prog, ready]) => {
         setProgress(prog);
@@ -54,6 +98,53 @@ export function LmsProgressCard() {
     }, 0);
     return () => window.clearTimeout(requestTimer);
   }, [fetchLmsData]);
+
+  // When viewing a specific Prelims attempt report, show the full diagnostic breakdown first
+  if (activeAttemptId) {
+    return (
+      <section className="mb-6 rounded-2xl border border-[#e2ddd1] bg-white p-5 sm:p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">
+              UPSC 2027 Prelims • Attempt #{activeAttemptId}
+            </p>
+            <h2 className="mt-1 text-2xl font-black tracking-tight text-[#13251d]">
+              In-Depth Diagnostic Report
+            </h2>
+          </div>
+          <Link
+            href="/history"
+            className="inline-flex min-h-10 items-center rounded-lg border border-[#d6d0c2] bg-white px-4 text-xs font-bold text-[#13251d] hover:bg-[#f4f1ea]"
+          >
+            ← Back to My Results
+          </Link>
+        </div>
+
+        {diagLoading && (
+          <div className="mt-5 flex items-center gap-2 text-sm font-semibold text-[#5b665f]">
+            <RefreshCw className="h-4 w-4 animate-spin" /> Loading score, error tags, and all questions…
+          </div>
+        )}
+
+        {diagError && (
+          <div role="alert" className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm font-semibold text-rose-800">
+            <span>{diagError}</span>
+            <button
+              type="button"
+              onClick={() => fetchDiagReport(activeAttemptId)}
+              className="min-h-10 rounded-md border border-rose-300 bg-white px-3 text-xs font-bold text-rose-800 hover:bg-rose-100"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {diagReport && !diagLoading && (
+          <DiagnosticAttemptReport attemptId={activeAttemptId} report={diagReport} />
+        )}
+      </section>
+    );
+  }
 
   if (loading && !progress && !readiness) return null;
 
@@ -80,7 +171,7 @@ export function LmsProgressCard() {
   if (!progress && !readiness) return null;
 
   return (
-    <section className="mb-6 rounded-2xl border border-[#b9d9cd] bg-gradient-to-br from-[#e7f5ee] to-[#fffdf8] p-5 shadow-sm">
+    <section className="mb-6 rounded-2xl border border-[#b9d9cd] bg-[#e7f5ee] p-5 shadow-sm">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <BarChart3 className="h-5 w-5 text-[#1d9e75]" />
