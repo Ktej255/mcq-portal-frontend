@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Card, CardContent } from '@/components/ui/card';
@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Target,
   ArrowRight,
+  RefreshCw,
 } from 'lucide-react';
 import { ProtectedRoute } from '@/components/shared/ProtectedRoute';
 import { examService, TestMetadata } from '@/services/api/examService';
@@ -28,30 +29,34 @@ function SimulationLobbyContent() {
   const router = useRouter();
   const [tests, setTests] = useState<TestMetadata[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
   const [startingTestId, setStartingTestId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const loadTests = useCallback(() => {
+    setLoading(true);
+    setLoadError(null);
     examService.getAvailableTests()
       .then((availableTests) => {
-        if (active) setTests(availableTests);
+        setTests(availableTests);
+        setLoadError(null);
       })
       .catch(() => {
-        if (active) setError('Simulation sessions are temporarily unavailable. Please try again.');
+        setTests([]);
+        setLoadError('Simulation sessions are temporarily unavailable. Please try again.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        setLoading(false);
       });
-
-    return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    loadTests();
+  }, [loadTests]);
 
   const startSimulation = async (test: TestMetadata) => {
     setStartingTestId(test.id);
-    setError(null);
+    setStartError(null);
     try {
       const attempt = await examService.startSimulation(test.id);
       if (!attempt.attemptId) {
@@ -59,7 +64,7 @@ function SimulationLobbyContent() {
       }
       router.push(`/exam/${test.id}?attemptId=${encodeURIComponent(attempt.attemptId)}`);
     } catch {
-      setError('This simulation could not be started. Please try again.');
+      setStartError('This simulation could not be started. Please try again.');
     } finally {
       setStartingTestId(null);
     }
@@ -93,9 +98,9 @@ function SimulationLobbyContent() {
         ))}
       </div>
 
-      {error && (
+      {startError && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">
-          {error}
+          {startError}
         </div>
       )}
 
@@ -103,6 +108,19 @@ function SimulationLobbyContent() {
         <Card className="rounded-[3rem] border-none bg-zinc-900 text-white overflow-hidden shadow-2xl">
           <CardContent className="p-12 text-center text-zinc-300">Loading available sessions…</CardContent>
         </Card>
+      ) : loadError ? (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <p className="text-sm font-semibold text-red-800">{loadError}</p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={loadTests}
+            className="min-h-11 shrink-0 border-red-300 bg-white text-red-800 hover:bg-red-100 font-bold"
+          >
+            <RefreshCw className="w-4 h-4 mr-2" />
+            Retry
+          </Button>
+        </div>
       ) : tests.length === 0 ? (
         <Card className="rounded-[3rem] border-none bg-zinc-900 text-white overflow-hidden shadow-2xl">
           <CardContent className="p-12 text-center text-zinc-300" data-testid="simulation-lobby-empty">
