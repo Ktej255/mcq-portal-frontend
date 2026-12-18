@@ -81,13 +81,15 @@ def get_aggregate_report(db: Session = Depends(get_db), current_user: User = Dep
 
 @router.get("/{attempt_id}")
 def get_attempt_report(attempt_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
-    _get_submitted_attempt(db, attempt_id, current_user.id)
+    attempt = _get_submitted_attempt(db, attempt_id, current_user.id)
 
     report = report_service.generate_report(db=db, attempt_id=attempt_id, user_id=current_user.id)
     if report.is_deleted:
         raise HTTPException(status_code=404, detail="Report not found")
+    error_tag_summary, revision_comparison = report_service.build_diagnostic_and_revision_insights(
+        db=db, attempt=attempt, report=report
+    )
     
-    # Format for frontend PerformanceReport
     data = {
         "attemptId": str(attempt_id),
         "totalScore": report.total_score,
@@ -121,10 +123,12 @@ def get_attempt_report(attempt_id: int, db: Session = Depends(get_db), current_u
         "processing_status": report.processing_status,
         "reliability_score": report.reliability_score,
         "forensic_audit_log": report.forensic_audit_log,
-        "truth_status": report.truth_status,           # VERIFIED / FAILED / UNVERIFIED
+        "truth_status": report.truth_status,
         "strengths": report.behavioral_analysis.get("strengths", []) if report.behavioral_analysis else [],
         "totalTime": report.telemetry_summary.get("total_time_seconds", 0) if report.telemetry_summary else 0,
         "generatedAt": report.generated_at.isoformat(),
+        "errorTagSummary": error_tag_summary,
+        "revisionComparison": revision_comparison,
         "report_version": report.report_version,
         "rendering_version": report.rendering_version,
         "evaluation_version": report.evaluation_version,
