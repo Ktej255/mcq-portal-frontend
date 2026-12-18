@@ -27,9 +27,6 @@ export interface PerformanceReport {
   attemptId?: string;
   totalScore: number;
   accuracy: number;
-  // No percentile field: a peer percentile needs a real cohort comparison. The
-  // backend computes none today, and deriving one from the learner's own
-  // accuracy would invent a rank against aspirants we never measured.
   correctCount: number;
   incorrectCount: number;
   unattemptedCount: number;
@@ -47,8 +44,27 @@ export interface PerformanceReport {
   telemetry_summary?: ApiRecord;
   processingStatus?: 'PENDING' | 'COMPLETED' | 'FAILED' | string;
   processing_status?: 'PENDING' | 'COMPLETED' | 'FAILED' | string;
-  truth_status?: 'VERIFIED' | 'FAILED' | 'UNVERIFIED'; // Phase 8: Forensic integrity gate
+  truth_status?: 'VERIFIED' | 'FAILED' | 'UNVERIFIED';
   reliability_score?: number;
+  errorTagSummary?: { tag: string; count: number; questions: number[] }[];
+  revisionComparison?: {
+    attemptNumber: number;
+    totalAttempts: number;
+    previousAttemptId: string | null;
+    previousScore: number | null;
+    previousAccuracy: number | null;
+    scoreDelta: number | null;
+    accuracyDelta: number | null;
+    history: {
+      attemptId: string;
+      attemptNumber: number;
+      date: string;
+      totalScore: number;
+      accuracy: number;
+      correctCount: number;
+      incorrectCount: number;
+    }[];
+  };
   report_version?: string;
   rendering_version?: string;
   evaluation_version?: string;
@@ -105,9 +121,9 @@ export const dashboardService = {
     return payload.map((rawItem: unknown) => {
       const item = asRecord(rawItem);
       return {
-      ...item,
-      status: item.status === 'SUBMITTED' ? 'COMPLETED' : item.status,
-    };
+        ...item,
+        status: item.status === 'SUBMITTED' ? 'COMPLETED' : item.status,
+      };
     }) as HistoryItem[];
   },
 
@@ -210,11 +226,21 @@ export const dashboardService = {
       processing_status: typeof processingStatusSnake === 'string' ? processingStatusSnake : 'PENDING',
       truth_status: payload.truth_status === 'VERIFIED' || payload.truth_status === 'FAILED' || payload.truth_status === 'UNVERIFIED' ? payload.truth_status : 'UNVERIFIED',
       reliability_score: asNumber(payload.reliability_score),
+      errorTagSummary: Array.isArray(payload.errorTagSummary) ? (payload.errorTagSummary as PerformanceReport['errorTagSummary']) : [],
+      revisionComparison: payload.revisionComparison && typeof payload.revisionComparison === 'object'
+        ? (payload.revisionComparison as PerformanceReport['revisionComparison'])
+        : undefined,
       report_version: typeof payload.report_version === 'string' ? payload.report_version : '1.0.0',
       rendering_version: typeof payload.rendering_version === 'string' ? payload.rendering_version : '1.0.0',
       evaluation_version: typeof payload.evaluation_version === 'string' ? payload.evaluation_version : '1.0.0',
       telemetry_version: typeof payload.telemetry_version === 'string' ? payload.telemetry_version : '1.0.0',
     };
+  },
+
+  getReportReview: async (attemptId: string): Promise<Record<string, unknown>[]> => {
+    const response = await apiClient.get(`reports/${attemptId}/review`);
+    const payload = response.data?.data ?? response.data;
+    return Array.isArray(payload) ? (payload as Record<string, unknown>[]) : [];
   },
 
   waitForReportReady: async (attemptId: string, options: ReportReadinessOptions = {}): Promise<PerformanceReport> => {
@@ -240,11 +266,6 @@ export const dashboardService = {
     }
 
     throw new Error(`Timed out waiting for finalized report truth for attempt ${attemptId}.`);
-  },
-
-  getReportReview: async (attemptId: string) => {
-    const response = await apiClient.get(`reports/${attemptId}/review`);
-    return response.data?.data;
   },
 
   getBehavioralAnalysis: async (attemptId: string) => {
