@@ -114,7 +114,7 @@ def generate_report(db: Session, attempt_id: int, user_id: int) -> Report:
     
     return report
 
-NARRATIVE_TIME_BUDGET_SECONDS = 15
+NARRATIVE_TIME_BUDGET_SECONDS = 4
 
 
 def _narrative_within_budget(narrative_input: dict, behavioral_data: dict) -> str:
