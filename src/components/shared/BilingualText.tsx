@@ -10,35 +10,58 @@ interface BilingualTextProps {
   hybridContainerClassName?: string;
 }
 
-export const BilingualText = React.memo(({ 
-  textEn, 
-  textHi, 
-  className = "", 
-  hybridContainerClassName = "flex flex-col gap-2"
+function renderFormattedBlock(text: string, className: string) {
+  const lines = text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (lines.length <= 1) {
+    return <span className={className}>{lines[0] ?? text}</span>;
+  }
+
+  return (
+    <div className={`space-y-2.5 ${className}`}>
+      {lines.map((line, index) => {
+        const isStatement = /^(?:\d+\.|[IVX]+\.|•|-\s+|Statement[-–—]?\s*(?:I|II|III|IV|\d+):|कथन[-–—]?\s*(?:I|II|III|IV|\d+):)/i.test(line);
+        return (
+          <p
+            key={`${index}-${line.slice(0, 12)}`}
+            className={isStatement ? 'pl-4 border-l-2 border-[#d6d0c2] text-inherit' : 'text-inherit'}
+          >
+            {line}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+export const BilingualText = React.memo(({
+  textEn,
+  textHi,
+  className = '',
+  hybridContainerClassName = 'flex flex-col gap-3',
 }: BilingualTextProps) => {
   const mode = useLanguageStore((state) => state.mode);
 
   if (!textEn && !textHi) return null;
 
   if (mode === 'ENGLISH') {
-    return <span className={`whitespace-pre-line ${className}`}>{textEn || textHi}</span>;
+    return renderFormattedBlock(textEn || textHi || '', className);
   }
 
   if (mode === 'HINDI') {
-    return <span className={`whitespace-pre-line ${className}`}>{textHi || textEn}</span>;
+    return renderFormattedBlock(textHi || textEn || '', className);
   }
 
-  // HYBRID MODE
   return (
-    <div className={`${hybridContainerClassName} whitespace-pre-line`}>
-      {textHi && (
-        <span className={`text-lg font-medium ${className}`}>{textHi}</span>
-      )}
-      {textEn && (
-        <span className={`text-sm text-muted-foreground ${className}`}>{textEn}</span>
-      )}
+    <div className={hybridContainerClassName}>
+      {textHi && renderFormattedBlock(textHi, className)}
+      {textEn && renderFormattedBlock(textEn, `text-[#4a564f] ${className}`)}
     </div>
   );
 });
 
-BilingualText.displayName = "BilingualText";
+BilingualText.displayName = 'BilingualText';
