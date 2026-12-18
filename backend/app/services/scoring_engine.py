@@ -42,7 +42,7 @@ class ScoringEngine:
                 topic_wise[topic_name]["time"] += ans.time_taken_seconds or 0
                 subject_wise[subject_name]["time"] += ans.time_taken_seconds or 0
                 
-                is_correct = (ans.selected_option == q.correct_option)
+                is_correct = ((ans.selected_option or "").strip().upper() == (q.correct_option or "").strip().upper())
                 
                 conf_obj = getattr(ans, 'confidence_level', None)
                 conf = conf_obj.value if hasattr(conf_obj, 'value') and conf_obj else (str(conf_obj) if conf_obj else "UNKNOWN")
@@ -65,21 +65,13 @@ class ScoringEngine:
         actual_sum = correct_count + incorrect_count + unattempted_count
         
         if total_questions != actual_sum:
-            # This should theoretically be impossible given the loop structure, 
-            # but we catch it here to prevent downstream forensic mismatches.
             import logging
             logging.error(f"ScoringEngine Integrity Violation: Total={total_questions} != Sum({actual_sum}) [C:{correct_count}, I:{incorrect_count}, U:{unattempted_count}]")
-            # We don't raise here to allow the report service to handle it with more context
             
         attempted_count = correct_count + incorrect_count
-        
-        # Accuracy is Correct / Attempted (Standard student expectation)
         accuracy_on_attempts = (correct_count / attempted_count * 100) if attempted_count > 0 else 0.0
-        
-        # Mastery is Correct / Total
         mastery_percentage = (correct_count / total_questions * 100) if total_questions > 0 else 0.0
         
-        # Test config marking scheme
         correct_marks = getattr(test, "correct_marks", 1.0)
         negative_marking_value = getattr(test, "negative_marking_value", 0.0)
         
@@ -88,7 +80,6 @@ class ScoringEngine:
         max_possible_score = total_questions * correct_marks
         
         score_percentage = (total_score / max_possible_score * 100) if max_possible_score > 0 else 0.0
-
         avg_time = total_time / attempted_count if attempted_count > 0 else 0.0
 
         evaluations = {}
@@ -97,14 +88,14 @@ class ScoringEngine:
             if not ans or ans.is_skipped or ans.selected_option is None:
                 evaluations[q.id] = False
             else:
-                evaluations[q.id] = (ans.selected_option == q.correct_option)
+                evaluations[q.id] = ((ans.selected_option or "").strip().upper() == (q.correct_option or "").strip().upper())
 
         return {
             "total_score": total_score,
             "max_possible_score": max_possible_score,
             "score_percentage": score_percentage,
-            "accuracy": accuracy_on_attempts,      # REDEFINED: Correct / Attempted
-            "mastery_percentage": mastery_percentage, # NEW: Correct / Total
+            "accuracy": accuracy_on_attempts,
+            "mastery_percentage": mastery_percentage,
             "correct_count": correct_count,
             "incorrect_count": incorrect_count,
             "unattempted_count": unattempted_count,
