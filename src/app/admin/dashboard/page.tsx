@@ -2,6 +2,7 @@ import Link from "next/link";
 import {
   ClipboardList,
   Database,
+  Eye,
   FileInput,
   FileSearch,
   Gauge,
@@ -15,6 +16,12 @@ import { GeographyContentLoader } from "@/components/admin/GeographyContentLoade
 import { OperatorOverview } from "@/components/admin/OperatorOverview";
 
 const operatorLinks: { href: string; title: string; detail: string; icon: LucideIcon }[] = [
+  {
+    href: "/admin/students",
+    title: "Live Student Monitor",
+    detail: "Real-time student attempts, tab switches, fullscreen exits, login times, pacing, concept vs fact gaps, and full reports.",
+    icon: Eye,
+  },
   {
     href: "/admin/beta-access",
     title: "Beta Access",

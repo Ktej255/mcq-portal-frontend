@@ -86,26 +86,35 @@ function HistoryContent() {
 
       {!loading && !error && items.length > 0 && (
         <div className="space-y-3">
-          {items.map((item) => {
+          {items.map((item, idx) => {
             const isCompleted = item.status === "COMPLETED";
+            const displayAttemptNum = item.attemptNumber ?? items.length - idx;
             return (
               <div
                 key={item.attemptId}
                 className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#dcd5c7] bg-[#fffdf8] p-4 shadow-sm"
               >
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {isCompleted ? (
                       <CheckCircle2 className="h-4 w-4 text-[#1d9e75]" />
                     ) : (
                       <Clock className="h-4 w-4 text-amber-600" />
                     )}
+                    <span className="rounded border border-[#1d9e75]/30 bg-[#eef5f1] px-2 py-0.5 text-[11px] font-black uppercase tracking-wide text-[#1a3a2a]">
+                      Attempt #{displayAttemptNum}
+                    </span>
                     <h2 className="text-base font-bold text-[#13251d]">{item.title}</h2>
                   </div>
                   <div className="flex flex-wrap items-center gap-4 text-xs text-[#5d675f]">
                     <span className="inline-flex items-center gap-1">
                       <CalendarDays className="h-3.5 w-3.5" />
-                      {new Date(item.date).toLocaleString()}
+                      {new Date(item.date).toLocaleString("en-IN", {
+                        timeZone: "Asia/Kolkata",
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}{" "}
+                      IST
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Target className="h-3.5 w-3.5" />

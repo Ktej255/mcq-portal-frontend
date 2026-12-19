@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Compass,
   Database,
+  Eye,
   FileInput,
   FileSearch,
   FolderTree,
@@ -177,6 +178,7 @@ export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
 }
 
 export const adminNavItems: StudentNavItem[] = [
+  { name: "Student Monitor", href: "/admin/students", icon: Eye },
   { name: "Admin Console", href: "/admin/dashboard", icon: LayoutDashboard },
   { name: "Yearly Planner", href: "/upsc/yearly-planner", icon: FolderTree },
   { name: "Pricing", href: "/upsc/pricing", icon: BadgeIndianRupee },
