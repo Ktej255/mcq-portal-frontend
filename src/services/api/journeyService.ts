@@ -10,6 +10,8 @@ export type JourneyTopicStatus =
 export interface JourneyTopicItem {
   syllabusTopicId: number;
   topicSlug: string;
+  unitTitleEn?: string;
+  unitTitleHi?: string;
   titleEn: string;
   titleHi: string;
   status: JourneyTopicStatus;
@@ -19,14 +21,25 @@ export interface JourneyTopicItem {
   accuracyPct: number | null;
   dominantGap: string | null;
   studentMarkedStudied: boolean;
+  inWeeklyPlan?: boolean;
   weekNumbers: number[];
   lastTestedAt: string | null;
+}
+
+export interface JourneyUnitGroup {
+  unitTitleEn: string;
+  unitTitleHi: string;
+  coveredCount: number;
+  plannedCount: number;
+  topics: JourneyTopicItem[];
 }
 
 export interface JourneySubjectSummary {
   subjectSlug: string;
   titleEn: string;
   titleHi: string;
+  paperTag?: string;
+  officialNote?: string | null;
   totalTopics: number;
   masteredCount: number;
   needsRevisionCount: number;
@@ -46,6 +59,7 @@ export interface JourneySubjectSummary {
   techniqueErrors: number;
   dominantGap: string | null;
   topics: JourneyTopicItem[];
+  units?: JourneyUnitGroup[];
 }
 
 export interface JourneyWeakArea {
@@ -99,6 +113,7 @@ export interface JourneyWeekCard {
     weakGapCount: number;
     notTestedCount: number;
     selfStudiedCount: number;
+    achievedTestedCount?: number;
   };
   mcqOutcome: {
     submitted: boolean;
@@ -152,9 +167,13 @@ export interface AdminJourneyMetaResponse {
     subjectSlug: string;
     titleEn: string;
     titleHi: string;
+    paperTag?: string;
+    officialNote?: string | null;
     topics: {
       id: number;
       topicSlug: string;
+      unitTitleEn?: string;
+      unitTitleHi?: string;
       titleEn: string;
       titleHi: string;
     }[];
@@ -208,6 +227,15 @@ export const journeyService = {
   getMyJourney: async (): Promise<StudentJourneyResponse> => {
     const res = await apiClient.get("journey/me");
     return (res.data?.data ?? res.data) as StudentJourneyResponse;
+  },
+
+  saveMyPlan: async (payload: {
+    weekNumber: number;
+    weekStartDate?: string;
+    syllabusTopicIds: number[];
+  }): Promise<{ planId: number; topicCount: number }> => {
+    const res = await apiClient.post("journey/my-plan", payload);
+    return (res.data?.data ?? res.data) as { planId: number; topicCount: number };
   },
 
   toggleTopicStudied: async (

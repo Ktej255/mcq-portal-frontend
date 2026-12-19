@@ -21,7 +21,7 @@ import { toast } from "sonner";
 
 function getThisMondayISO(): string {
   const now = new Date();
-  const day = now.getDay(); // 0=Sun, 1=Mon
+  const day = now.getDay();
   const diff = now.getDate() - day + (day === 0 ? -6 : 1);
   const monday = new Date(now.setDate(diff));
   return monday.toISOString().slice(0, 10);
@@ -34,7 +34,6 @@ export default function AdminWeeklyPlansPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Form state
   const [weekNumber, setWeekNumber] = useState(1);
   const [weekStartDate, setWeekStartDate] = useState(getThisMondayISO());
   const [selectedEmails, setSelectedEmails] = useState<string[]>([]);
@@ -42,7 +41,7 @@ export default function AdminWeeklyPlansPage() {
   const [mentorNote, setMentorNote] = useState("");
   const [selectedTopicIds, setSelectedTopicIds] = useState<number[]>([]);
   const [search, setSearch] = useState("");
-  const [openSubject, setOpenSubject] = useState<string | null>("economy");
+  const [openSubject, setOpenSubject] = useState<string | null>("polity-governance");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -143,6 +142,7 @@ export default function AdminWeeklyPlansPage() {
           (t) =>
             t.titleEn.toLowerCase().includes(q) ||
             t.titleHi.toLowerCase().includes(q) ||
+            (t.unitTitleEn ?? "").toLowerCase().includes(q) ||
             s.titleEn.toLowerCase().includes(q),
         ),
       }))
@@ -160,7 +160,7 @@ export default function AdminWeeklyPlansPage() {
             Weekly Study Plans
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-[#5d675f]">
-            Assign weekly UPSC syllabus topics to one or multiple students in 30 seconds. Their <strong>My Journey</strong> progress bars update automatically after Saturday&apos;s MCQ submission.
+            Full bilingual official + coaching micro-syllabus (171 topics across 8 GS subjects — deep Polity, Economy, and Geography units). Students can also set their own Monday topics directly on <strong>My Journey</strong>.
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={() => void loadAll()} className="border-[#d8d1c2] font-bold">
@@ -178,11 +178,10 @@ export default function AdminWeeklyPlansPage() {
       {loading ? (
         <div className="flex items-center justify-center gap-2 rounded-xl border border-[#e2ddd1] bg-white p-10 text-sm font-semibold text-[#5d675f]">
           <Loader2 className="h-4 w-4 animate-spin text-[#1a3a2a]" />
-          Loading bilingual syllabus &amp; plans...
+          Loading official bilingual micro-syllabus &amp; plans...
         </div>
       ) : (
         <>
-          {/* Create / Update Form */}
           <form
             onSubmit={handleSave}
             className="rounded-2xl border border-[#e2ddd1] bg-white p-5 sm:p-6 shadow-sm space-y-5"
@@ -230,7 +229,6 @@ export default function AdminWeeklyPlansPage() {
               </label>
             </div>
 
-            {/* Students Multi-select */}
             <div className="space-y-2">
               <p className="text-xs font-bold text-[#4f5952]">
                 Assign To Students ({selectedEmails.length} selected)
@@ -262,31 +260,29 @@ export default function AdminWeeklyPlansPage() {
               </div>
             </div>
 
-            {/* Mentor Note */}
             <label className="block space-y-1 text-xs font-bold text-[#4f5952]">
-              <span>Mentor Note (Optional — shown on student&apos;s week card)</span>
+              <span>Mentor Note (Optional)</span>
               <textarea
                 rows={2}
                 value={mentorNote}
                 onChange={(e) => setMentorNote(e.target.value)}
-                placeholder="e.g., Focus on Poverty committees + Monetary Policy mechanisms before Saturday's test."
+                placeholder="e.g., Focus on Fundamental Rights writs + Lakdawala vs Tendulkar committees."
                 className="w-full rounded-lg border border-[#d8d1c2] bg-[#fdfcf9] px-3 py-2 text-sm text-[#13251d]"
               />
             </label>
 
-            {/* Syllabus Topic Picker */}
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[#4f5952]">
-                  Select Syllabus Topics ({selectedTopicIds.length} ticked)
+                  Select Micro-Topics ({selectedTopicIds.length} ticked)
                 </p>
-                <div className="relative w-full sm:w-64">
+                <div className="relative w-full sm:w-72">
                   <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#788079]" />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Filter topics (EN or HI)..."
+                    placeholder="Filter units or topics (EN / HI)..."
                     className="w-full rounded-lg border border-[#d8d1c2] bg-[#fdfcf9] py-1.5 pl-8 pr-3 text-xs text-[#13251d]"
                   />
                 </div>
@@ -296,6 +292,12 @@ export default function AdminWeeklyPlansPage() {
                 {filteredSubjects.map((sub) => {
                   const isOpen = Boolean(search.trim()) || openSubject === sub.subjectSlug;
                   const subSelected = sub.topics.filter((t) => selectedTopicIds.includes(t.id)).length;
+                  const byUnit = new Map<string, typeof sub.topics>();
+                  for (const t of sub.topics) {
+                    const key = t.unitTitleEn || "Core Topics";
+                    if (!byUnit.has(key)) byUnit.set(key, []);
+                    byUnit.get(key)!.push(t);
+                  }
                   return (
                     <div key={sub.subjectSlug} className="rounded-xl border border-[#e2ddd1] overflow-hidden">
                       <button
@@ -304,9 +306,16 @@ export default function AdminWeeklyPlansPage() {
                         className="flex w-full items-center justify-between bg-[#faf8f3] px-4 py-2.5 text-left text-sm font-black text-[#13251d]"
                       >
                         <span>
-                          {sub.titleEn} <span className="font-normal text-[#5d675f]">({sub.titleHi})</span>
+                          {sub.titleEn}{" "}
+                          <span className="font-normal text-[#5d675f]">({sub.titleHi})</span>
+                          {sub.paperTag && (
+                            <span className="ml-2 rounded border border-[#1a3a2a]/20 bg-[#eef5f1] px-1.5 py-0.5 text-[10px] font-bold text-[#1a3a2a]">
+                              {sub.paperTag}
+                            </span>
+                          )}
                         </span>
                         <span className="flex items-center gap-2 text-xs">
+                          <span className="text-[#6f7770]">{sub.topics.length}</span>
                           {subSelected > 0 && (
                             <span className="rounded bg-[#1a3a2a] px-2 py-0.5 text-[10px] font-bold text-white">
                               {subSelected} ticked
@@ -316,31 +325,40 @@ export default function AdminWeeklyPlansPage() {
                         </span>
                       </button>
                       {isOpen && (
-                        <div className="grid gap-1.5 p-3 sm:grid-cols-2 bg-white">
-                          {sub.topics.map((t) => {
-                            const checked = selectedTopicIds.includes(t.id);
-                            return (
-                              <label
-                                key={t.id}
-                                className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-                                  checked
-                                    ? "border-[#1a3a2a] bg-[#eef5f1]"
-                                    : "border-[#ece7dc] hover:bg-[#fcfaf5]"
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleTopic(t.id)}
-                                  className="mt-0.5 h-3.5 w-3.5 accent-[#1a3a2a]"
-                                />
-                                <span>
-                                  <strong className="text-[#13251d]">{t.titleEn}</strong>
-                                  <span className="block text-[11px] text-[#5d675f]">{t.titleHi}</span>
-                                </span>
-                              </label>
-                            );
-                          })}
+                        <div className="p-3 space-y-3 bg-white">
+                          {Array.from(byUnit.entries()).map(([unitTitle, unitTopics]) => (
+                            <div key={unitTitle} className="space-y-1.5">
+                              <p className="text-[11px] font-black uppercase tracking-wide text-[#1a3a2a] border-b border-[#ece7dc] pb-1">
+                                {unitTitle}
+                              </p>
+                              <div className="grid gap-1.5 sm:grid-cols-2">
+                                {unitTopics.map((t) => {
+                                  const checked = selectedTopicIds.includes(t.id);
+                                  return (
+                                    <label
+                                      key={t.id}
+                                      className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                                        checked
+                                          ? "border-[#1a3a2a] bg-[#eef5f1]"
+                                          : "border-[#ece7dc] hover:bg-[#fcfaf5]"
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => toggleTopic(t.id)}
+                                        className="mt-0.5 h-3.5 w-3.5 accent-[#1a3a2a]"
+                                      />
+                                      <span>
+                                        <strong className="text-[#13251d]">{t.titleEn}</strong>
+                                        <span className="block text-[11px] text-[#5d675f]">{t.titleHi}</span>
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -367,15 +385,11 @@ export default function AdminWeeklyPlansPage() {
             </div>
           </form>
 
-          {/* Existing Weekly Plans */}
           <section className="space-y-3">
             <h2 className="text-lg font-black text-[#13251d]">Saved Weekly Plans ({plans.length})</h2>
             <div className="space-y-3">
               {plans.map((p) => (
-                <div
-                  key={p.id}
-                  className="rounded-xl border border-[#e2ddd1] bg-white p-4 shadow-sm space-y-2.5"
-                >
+                <div key={p.id} className="rounded-xl border border-[#e2ddd1] bg-white p-4 shadow-sm space-y-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
