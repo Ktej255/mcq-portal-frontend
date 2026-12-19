@@ -4,6 +4,7 @@ import {
   BookOpen,
   BarChart3,
   CalendarCheck,
+  CalendarPlus,
   ClipboardCheck,
   Compass,
   Database,
@@ -116,11 +117,17 @@ export function subjectNavItemsFor(
   return [...lockedSubjectNavItems, ...fromApi.filter((item) => !known.has(item.href))];
 }
 
-/** Navigation shown to students (Method 1 focused Prelims + Results + Phase 2 Mains). */
+/** Navigation shown to students (Journey + Prelims MCQs + Results + Phase 2 Mains). */
 export const studentNavSections: StudentNavSection[] = [
   {
     label: "Prelims 2027",
     items: [
+      {
+        name: "My Journey",
+        href: "/journey",
+        icon: Route,
+        match: (pathname) => pathname.startsWith("/journey"),
+      },
       {
         name: "Assigned MCQs",
         href: "/simulation/lobby",
@@ -179,6 +186,7 @@ export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
 
 export const adminNavItems: StudentNavItem[] = [
   { name: "Student Monitor", href: "/admin/students", icon: Eye },
+  { name: "Weekly Plans", href: "/admin/weekly-plans", icon: CalendarPlus },
   { name: "Admin Console", href: "/admin/dashboard", icon: LayoutDashboard },
   { name: "Yearly Planner", href: "/upsc/yearly-planner", icon: FolderTree },
   { name: "Pricing", href: "/upsc/pricing", icon: BadgeIndianRupee },

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import {
+  CalendarPlus,
   ClipboardList,
   Database,
   Eye,
@@ -21,6 +22,12 @@ const operatorLinks: { href: string; title: string; detail: string; icon: Lucide
     title: "Live Student Monitor",
     detail: "Real-time student attempts, tab switches, fullscreen exits, login times, pacing, concept vs fact gaps, and full reports.",
     icon: Eye,
+  },
+  {
+    href: "/admin/weekly-plans",
+    title: "Weekly Study Plans",
+    detail: "Monday update workflow: assign bilingual syllabus topics, mentor notes, and Saturday MCQ links for each student.",
+    icon: CalendarPlus,
   },
   {
     href: "/admin/beta-access",
