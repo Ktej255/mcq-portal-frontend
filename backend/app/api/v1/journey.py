@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -20,7 +20,6 @@ from app.models.domain import (
     RoleEnum,
     Test,
     TestAssignment,
-    Topic,
     User,
     WorkflowStatusEnum,
 )
@@ -97,7 +96,7 @@ def _status_for_topic(
 def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
     email_key = (user.email or "").strip().lower()
 
-    # 1. Load canonical bilingual syllabus
+    # 1. Load canonical bilingual official + micro-syllabus
     syllabus_rows = (
         db.query(JourneySyllabusTopic)
         .filter(JourneySyllabusTopic.is_active.is_(True))
@@ -254,7 +253,7 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
                     elif up in TECHNIQUE_TAGS:
                         st["techniqueErrors"] += 1
 
-    # 5. Build Subject-wise breakdown + Overall 4-state progress
+    # 5. Build Subject -> Unit -> Micro-Topic breakdown + Overall 4-state progress
     subject_groups: Dict[str, Dict[str, Any]] = {}
     mastered_total = 0
     needs_rev_total = 0
@@ -270,6 +269,8 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
                 "subjectSlug": row.subject_slug,
                 "titleEn": row.subject_title_en,
                 "titleHi": row.subject_title_hi,
+                "paperTag": getattr(row, "paper_tag", "Prelims + Mains") or "Prelims + Mains",
+                "officialNote": getattr(row, "official_note", None),
                 "totalTopics": 0,
                 "masteredCount": 0,
                 "needsRevisionCount": 0,
@@ -283,6 +284,7 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
                 "factErrors": 0,
                 "techniqueErrors": 0,
                 "topics": [],
+                "_units": {},
             },
         )
         st = topic_stats.get(row.id)
@@ -298,6 +300,8 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
             st["factErrors"] if st else 0,
             st["techniqueErrors"] if st else 0,
         )
+        u_en = getattr(row, "unit_title_en", "") or "Core Topics"
+        u_hi = getattr(row, "unit_title_hi", "") or "प्रमुख विषय"
 
         grp["totalTopics"] += 1
         grp["attemptedQuestions"] += attempted
@@ -328,6 +332,8 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
         topic_item = {
             "syllabusTopicId": row.id,
             "topicSlug": row.topic_slug,
+            "unitTitleEn": u_en,
+            "unitTitleHi": u_hi,
             "titleEn": row.title_en,
             "titleHi": row.title_hi,
             "status": status,
@@ -337,10 +343,26 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
             "accuracyPct": acc_pct,
             "dominantGap": dominant_gap,
             "studentMarkedStudied": is_studied,
+            "inWeeklyPlan": in_plan,
             "weekNumbers": sorted(set(weeks_by_topic.get(row.id, []))),
             "lastTestedAt": st["lastTestedAt"] if st else None,
         }
         grp["topics"].append(topic_item)
+        unit_bucket = grp["_units"].setdefault(
+            u_en,
+            {
+                "unitTitleEn": u_en,
+                "unitTitleHi": u_hi,
+                "topics": [],
+                "coveredCount": 0,
+                "plannedCount": 0,
+            },
+        )
+        unit_bucket["topics"].append(topic_item)
+        if status in ("STRONG", "NEEDS_REVISION", "WEAK_GAP"):
+            unit_bucket["coveredCount"] += 1
+        if in_plan:
+            unit_bucket["plannedCount"] += 1
 
         if status in ("WEAK_GAP", "NEEDS_REVISION"):
             weak_areas.append(
@@ -377,6 +399,7 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
         grp["dominantGap"] = _dominant_gap_label(
             grp["conceptErrors"], grp["factErrors"], grp["techniqueErrors"]
         )
+        grp["units"] = list(grp.pop("_units").values())
         subjects_out.append(grp)
 
     weak_areas.sort(key=lambda x: (x["accuracyPct"] if x["accuracyPct"] is not None else 999, -x["incorrectCount"]))
@@ -390,7 +413,7 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
     today = date.today()
     weeks_to_prelims = max(0, (ESTIMATED_PRELIMS_2027_DATE - today).days // 7)
 
-    # 6. Build Week-by-Week Timeline (Monday Plan -> Saturday Outcome)
+    # 6. Build Week-by-Week Timeline (Monday Decided -> Saturday Achieved)
     attempts_by_test: Dict[int, List[Attempt]] = defaultdict(list)
     for att in submitted_attempts:
         attempts_by_test[att.test_id].append(att)
@@ -491,6 +514,7 @@ def _compute_student_journey(db: Session, user: User) -> Dict[str, Any]:
                     "weakGapCount": w_weak,
                     "notTestedCount": w_not_tested,
                     "selfStudiedCount": w_studied,
+                    "achievedTestedCount": w_strong + w_rev + w_weak,
                 },
                 "mcqOutcome": mcq_outcome,
                 "mainsOutcome": {
@@ -538,9 +562,95 @@ def get_my_journey(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Any:
-    """Student's unified UPSC Journey: syllabus progress, weekly plans, gaps & timeline."""
+    """Student's unified UPSC Journey: official + micro-syllabus, weekly plans, gaps & timeline."""
     data = _compute_student_journey(db, current_user)
     return StandardResponse(success=True, message="Journey retrieved", data=data)
+
+
+class StudentWeeklyPlanRequest(BaseModel):
+    weekNumber: int = Field(..., ge=1, le=200)
+    weekStartDate: Optional[date] = None
+    syllabusTopicIds: List[int] = Field(default_factory=list)
+
+
+@router.post("/my-plan")
+def save_my_weekly_plan(
+    payload: StudentWeeklyPlanRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Any:
+    """Allow a student on Monday to select the exact syllabus topics they plan to cover this week.
+
+    Only updates the logged-in student's own plan; preserves admin mentor notes and linked tests.
+    """
+    ek = (current_user.email or "").strip().lower()
+    if not ek:
+        raise HTTPException(status_code=400, detail="Account email required")
+
+    today = date.today()
+    monday = payload.weekStartDate or (today - timedelta(days=today.weekday()))
+    sunday = monday + timedelta(days=6)
+
+    valid_topic_ids = (
+        {
+            tid
+            for (tid,) in db.query(JourneySyllabusTopic.id)
+            .filter(
+                JourneySyllabusTopic.id.in_(payload.syllabusTopicIds),
+                JourneySyllabusTopic.is_active.is_(True),
+            )
+            .all()
+        }
+        if payload.syllabusTopicIds
+        else set()
+    )
+
+    plan = (
+        db.query(WeeklyStudyPlan)
+        .filter(
+            (WeeklyStudyPlan.user_id == current_user.id)
+            | (func.lower(WeeklyStudyPlan.student_email) == ek),
+            WeeklyStudyPlan.week_number == payload.weekNumber,
+        )
+        .first()
+    )
+    if not plan:
+        plan = WeeklyStudyPlan(
+            user_id=current_user.id,
+            student_email=ek,
+            week_number=payload.weekNumber,
+            week_start_date=monday,
+            week_end_date=sunday,
+            created_by_user_id=current_user.id,
+        )
+        db.add(plan)
+        db.flush()
+    else:
+        if plan.user_id is None:
+            plan.user_id = current_user.id
+        plan.updated_at = datetime.now(timezone.utc)
+
+    existing_map: Dict[int, WeeklyStudyPlanTopic] = {
+        pt.syllabus_topic_id: pt for pt in plan.topics
+    }
+    for sid, pt in list(existing_map.items()):
+        if sid not in valid_topic_ids:
+            db.delete(pt)
+    for sid in sorted(valid_topic_ids):
+        if sid not in existing_map:
+            db.add(
+                WeeklyStudyPlanTopic(
+                    plan_id=plan.id,
+                    syllabus_topic_id=sid,
+                )
+            )
+
+    db.commit()
+    return StandardResponse(
+        success=True,
+        message=f"Updated your Week {payload.weekNumber} plan ({len(valid_topic_ids)} topics)",
+        data={"planId": plan.id, "topicCount": len(valid_topic_ids)},
+    )
 
 
 @router.post("/plan-topics/{plan_topic_id}/toggle-studied")
@@ -614,6 +724,8 @@ def get_admin_journey_meta(
                 "subjectSlug": r.subject_slug,
                 "titleEn": r.subject_title_en,
                 "titleHi": r.subject_title_hi,
+                "paperTag": getattr(r, "paper_tag", "Prelims + Mains") or "Prelims + Mains",
+                "officialNote": getattr(r, "official_note", None),
                 "topics": [],
             },
         )
@@ -621,6 +733,8 @@ def get_admin_journey_meta(
             {
                 "id": r.id,
                 "topicSlug": r.topic_slug,
+                "unitTitleEn": getattr(r, "unit_title_en", "") or "Core Topics",
+                "unitTitleHi": getattr(r, "unit_title_hi", "") or "प्रमुख विषय",
                 "titleEn": r.title_en,
                 "titleHi": r.title_hi,
             }
@@ -736,12 +850,16 @@ def upsert_admin_weekly_plans(
 ) -> Any:
     """Create or replace a weekly study plan for one or multiple students at once."""
     week_end = payload.weekEndDate or (payload.weekStartDate + timedelta(days=6))
-    valid_topic_ids = {
-        tid
-        for (tid,) in db.query(JourneySyllabusTopic.id)
-        .filter(JourneySyllabusTopic.id.in_(payload.syllabusTopicIds + payload.carryForwardTopicIds))
-        .all()
-    } if (payload.syllabusTopicIds or payload.carryForwardTopicIds) else set()
+    valid_topic_ids = (
+        {
+            tid
+            for (tid,) in db.query(JourneySyllabusTopic.id)
+            .filter(JourneySyllabusTopic.id.in_(payload.syllabusTopicIds + payload.carryForwardTopicIds))
+            .all()
+        }
+        if (payload.syllabusTopicIds or payload.carryForwardTopicIds)
+        else set()
+    )
 
     carry_set = set(payload.carryForwardTopicIds) & valid_topic_ids
     selected_ids = sorted((set(payload.syllabusTopicIds) & valid_topic_ids) | carry_set)
@@ -782,7 +900,6 @@ def upsert_admin_weekly_plans(
             plan.mentor_note = payload.mentorNote
             plan.updated_at = datetime.now(timezone.utc)
 
-        # Preserve student_marked_studied flags for topics kept in the plan
         existing_map: Dict[int, WeeklyStudyPlanTopic] = {
             pt.syllabus_topic_id: pt for pt in plan.topics
         }
