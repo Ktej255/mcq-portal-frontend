@@ -91,9 +91,11 @@ function formatDelta(val: number | null | undefined, suffix = ""): string {
 export function DiagnosticAttemptReport({
   attemptId,
   report,
+  reviewItemsOverride,
 }: {
   attemptId: string;
   report: PerformanceReport;
+  reviewItemsOverride?: Record<string, unknown>[];
 }) {
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
   const [reviewLoading, setReviewLoading] = useState(true);
@@ -102,6 +104,17 @@ export function DiagnosticAttemptReport({
   const [expandedAllOptions, setExpandedAllOptions] = useState<Record<number, boolean>>({});
 
   const loadReview = useCallback(() => {
+    if (reviewItemsOverride) {
+      const list = (reviewItemsOverride as unknown as ReviewItem[]).slice().sort((a, b) => {
+        const na = a.question_number ?? a.id;
+        const nb = b.question_number ?? b.id;
+        return na - nb;
+      });
+      setReviewItems(list);
+      setReviewError(null);
+      setReviewLoading(false);
+      return;
+    }
     setReviewLoading(true);
     setReviewError(null);
     dashboardService
@@ -121,7 +134,7 @@ export function DiagnosticAttemptReport({
       .finally(() => {
         setReviewLoading(false);
       });
-  }, [attemptId]);
+  }, [attemptId, reviewItemsOverride]);
 
   useEffect(() => {
     loadReview();

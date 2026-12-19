@@ -95,6 +95,7 @@ const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export interface HistoryItem {
   attemptId: string;
+  attemptNumber?: number;
   title: string;
   date: string;
   status: 'COMPLETED' | 'IN_PROGRESS' | 'ABANDONED';

@@ -63,6 +63,8 @@ export interface ServerAnswer {
 
 export interface AttemptState {
   attemptId: string;
+  /** 1-based attempt number for this student on this test. */
+  attemptNumber?: number;
   /** CLOSED covers every state in which answers can no longer change. */
   status: 'IN_PROGRESS' | 'CLOSED';
   /** Seconds left on the server's clock. null when the test has no limit. */
@@ -201,6 +203,7 @@ export const examService = {
     const remaining = payload?.remaining_seconds;
     return {
       attemptId: String(payload?.attempt_id ?? attemptId),
+      attemptNumber: typeof payload?.attempt_number === 'number' ? payload.attempt_number : undefined,
       status: payload?.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'CLOSED',
       remainingSeconds: typeof remaining === 'number' && Number.isFinite(remaining) ? Math.max(0, remaining) : null,
       answers: Array.isArray(payload?.answers)
