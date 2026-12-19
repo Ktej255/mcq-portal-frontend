@@ -1,5 +1,7 @@
+from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, joinedload
 from typing import List
 from datetime import datetime, timezone
 from app.db.session import get_db
@@ -36,35 +38,89 @@ def _get_owned_attempt(db: Session, attempt_id: int, user_id: int) -> Attempt:
         raise HTTPException(status_code=404, detail="Attempt not found")
     return attempt
 
+
+def _attempt_number_for(db: Session, attempt: Attempt) -> int:
+    """Return the 1-based attempt number for this student on this test."""
+    siblings = (
+        db.query(Attempt.id)
+        .filter(
+            Attempt.user_id == attempt.user_id,
+            Attempt.test_id == attempt.test_id,
+            Attempt.is_deleted.is_(False),
+        )
+        .order_by(Attempt.start_time.asc(), Attempt.id.asc())
+        .all()
+    )
+    for idx, (aid,) in enumerate(siblings, start=1):
+        if aid == attempt.id:
+            return idx
+    return 1
+
+
 @router.get("/history", response_model=StandardResponse[List[HistoryItemResponse]])
 def get_attempt_history(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    from app.models.domain import Attempt, Report
-    attempts = db.query(Attempt).filter(
-        Attempt.user_id == current_user.id,
-        Attempt.is_deleted.is_(False),
-    ).order_by(Attempt.start_time.desc()).all()
-    result = []
+    attempts = (
+        db.query(Attempt)
+        .options(joinedload(Attempt.test))
+        .filter(
+            Attempt.user_id == current_user.id,
+            Attempt.is_deleted.is_(False),
+        )
+        .order_by(Attempt.start_time.asc(), Attempt.id.asc())
+        .all()
+    )
+    attempt_ids = [a.id for a in attempts]
+    test_ids = sorted({a.test_id for a in attempts if a.test_id is not None})
+
+    reports_by_attempt = {}
+    if attempt_ids:
+        reports_by_attempt = {
+            r.attempt_id: r
+            for r in db.query(Report).filter(
+                Report.attempt_id.in_(attempt_ids),
+                Report.is_deleted.is_(False),
+            ).all()
+        }
+
+    q_count_by_test = {}
+    if test_ids:
+        rows = (
+            db.query(Question.test_id, func.count(Question.id))
+            .filter(
+                Question.test_id.in_(test_ids),
+                Question.is_deleted.is_(False),
+                Question.status == WorkflowStatusEnum.PUBLISHED,
+            )
+            .group_by(Question.test_id)
+            .all()
+        )
+        q_count_by_test = {tid: int(cnt) for tid, cnt in rows}
+
+    # Compute 1-based attempt number per test for this student
+    per_test_counter = defaultdict(int)
+    number_by_attempt = {}
     for att in attempts:
-        report = db.query(Report).filter(
-            Report.attempt_id == att.id,
-            Report.is_deleted.is_(False),
-        ).first()
-        
-        # Defensive check for test existence
+        per_test_counter[att.test_id] += 1
+        number_by_attempt[att.id] = per_test_counter[att.test_id]
+
+    result = []
+    for att in reversed(attempts):
+        report = reports_by_attempt.get(att.id)
         test_title = att.test.title if att.test else "Unknown Test"
         correct_marks = att.test.correct_marks if att.test else 1.0
-        
-        # Match the published question set used to start and load the attempt.
-        max_questions = count_published_questions(db, att.test_id) if att.test else len(att.answers)
+        max_questions = q_count_by_test.get(att.test_id, 0) if att.test else 0
         max_score = max_questions * correct_marks
-        
         accuracy_val = report.accuracy if report and report.accuracy is not None else 0.0
         accuracy_str = f"{accuracy_val:.1f}%"
-        
+        dt = att.start_time
+        if dt and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+
         result.append({
             "attemptId": str(att.id),
+            "attemptNumber": number_by_attempt.get(att.id, 1),
             "title": test_title,
-            "date": att.start_time.isoformat(),
+            "date": dt.isoformat() if dt else "",
             "status": att.status.value,
             "score": report.total_score if report else None,
             "maxScore": max_score,
@@ -83,8 +139,10 @@ def start_test_attempt(
         raise HTTPException(status_code=404, detail="Attempt not found")
     test = attempt.test
     total_questions = count_published_questions(db, test.id)
+    attempt_number = _attempt_number_for(db, attempt)
     return StandardResponse(success=True, message="Attempt started successfully", data={
         "attempt_id": attempt.id,
+        "attempt_number": attempt_number,
         "test": {
             "id": test.id,
             "title": test.title,
@@ -133,11 +191,16 @@ def get_attempt_state(
     in_progress = attempt.status == AttemptStatusEnum.IN_PROGRESS
     remaining = AttemptLockManager.get_remaining_seconds(attempt, db) if in_progress else 0
     answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt_id).all()
+    attempt_number = _attempt_number_for(db, attempt)
+    start_dt = attempt.start_time
+    if start_dt and start_dt.tzinfo is None:
+        start_dt = start_dt.replace(tzinfo=timezone.utc)
     return StandardResponse(success=True, message="Attempt state retrieved", data={
         "attempt_id": attempt.id,
+        "attempt_number": attempt_number,
         "test_id": attempt.test_id,
         "status": attempt.status.value,
-        "start_time": attempt.start_time.isoformat() if attempt.start_time else None,
+        "start_time": start_dt.isoformat() if start_dt else None,
         "server_time": datetime.now(timezone.utc).isoformat(),
         "duration_seconds": (test.duration_minutes or 0) * 60 if test else 0,
         "remaining_seconds": remaining,

@@ -96,7 +96,7 @@ app.add_middleware(
 # API Routers
 # Note: app.api.v1.admin is a package (admin/ dir with CA CMS routes).
 # Legacy admin CRUD routes (subjects/topics/questions) live in admin_legacy.py.
-from app.api.v1 import auth, admin_legacy, tests, reports, dashboard, revision, attempts, simulation, mains_upload
+from app.api.v1 import auth, admin_legacy, admin_monitor, tests, reports, dashboard, revision, attempts, simulation, mains_upload
 from app.api.v1 import optional
 from app.api.v1 import gs_lms
 from app.api.v1.gs_lms import access_admin as gs_lms_access_admin
@@ -111,6 +111,7 @@ from app.api.dependencies import require_access
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(admin_legacy.router, prefix="/api/v1/admin", tags=["admin"])
+app.include_router(admin_monitor.router, prefix="/api/v1/admin", tags=["admin-monitor"])
 app.include_router(tests.router, prefix="/api/v1/tests", tags=["tests"], dependencies=[Depends(require_access())])
 app.include_router(reports.router, prefix="/api/v1/reports", tags=["reports"])
 app.include_router(dashboard.router, prefix="/api/v1/dashboard", tags=["dashboard"])

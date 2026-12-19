@@ -30,6 +30,7 @@ class StartAttemptRequest(BaseModel):
 
 class StartAttemptResponse(BaseModel):
     attempt_id: int
+    attempt_number: Optional[int] = None
     test: TestMetadataResponse
     start_time: datetime
     status: AttemptStatusEnum
@@ -108,6 +109,7 @@ class ReportResponse(BaseModel):
 
 class HistoryItemResponse(BaseModel):
     attemptId: str
+    attemptNumber: Optional[int] = None
     title: str
     date: str
     status: str
