@@ -315,11 +315,27 @@ export default function AdminStudentMonitorPage() {
   }, [data]);
 
   const pacingStats = useMemo(() => {
-    if (!detail) return { avg: 0, slowest: null as number | null, fastest: null as number | null, answered: 0 };
+    if (!detail) {
+      return {
+        avg: 0,
+        slowest: null as number | null,
+        slowestSec: 0,
+        fastest: null as number | null,
+        fastestSec: 0,
+        answered: 0,
+      };
+    }
     const answered = detail.questionPacing.filter((q) => Boolean(q.selectedOption));
     const timed = detail.questionPacing.filter((q) => q.timeTakenSeconds > 0);
     if (timed.length === 0) {
-      return { avg: 0, slowest: null, fastest: null, answered: answered.length };
+      return {
+        avg: 0,
+        slowest: null as number | null,
+        slowestSec: 0,
+        fastest: null as number | null,
+        fastestSec: 0,
+        answered: answered.length,
+      };
     }
     const sum = timed.reduce((acc, q) => acc + q.timeTakenSeconds, 0);
     const slowest = timed.reduce((best, q) => (q.timeTakenSeconds > best.timeTakenSeconds ? q : best), timed[0]);

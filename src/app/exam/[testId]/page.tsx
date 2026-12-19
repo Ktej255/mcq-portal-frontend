@@ -44,6 +44,7 @@ function ExamInterface() {
   const { clearSnapshot } = useSessionRecovery(attemptIdNum);
   const submitInFlight = useRef(false);
   const [reportProcessingAttemptId, setReportProcessingAttemptId] = useState<string | null>(null);
+  const [attemptNumber, setAttemptNumber] = useState<number | null>(null);
   const [reportProcessingStatus, setReportProcessingStatus] = useState('Scoring reconciliation queued');
   const [reportProcessingError, setReportProcessingError] = useState<string | null>(null);
   const { isSaving, saveError } = useAutoSave(attemptId, Boolean(reportProcessingAttemptId));
@@ -153,6 +154,7 @@ function ExamInterface() {
         }
 
         if (attemptState) {
+          if (typeof attemptState.attemptNumber === 'number') setAttemptNumber(attemptState.attemptNumber);
           // The server stores the option letter; the screen uses the option's id.
           const optionIdFor = (questionId: string, letter: string | null) => {
             if (!letter) return null;
@@ -380,7 +382,7 @@ function ExamInterface() {
   if (reportProcessingAttemptId) {
     return (
       <ReportProcessingScreen
-        attemptId={reportProcessingAttemptId}
+        attemptNumber={attemptNumber}
         status={reportProcessingStatus}
         error={reportProcessingError}
         onRetry={() => {
@@ -697,12 +699,12 @@ export default function LegacyExamPage() {
 }
 
 function ReportProcessingScreen({
-  attemptId,
+  attemptNumber,
   status,
   error,
   onRetry,
 }: {
-  attemptId: string;
+  attemptNumber: number | null;
   status: string;
   error: string | null;
   onRetry: () => void;
@@ -721,7 +723,7 @@ function ReportProcessingScreen({
           <RefreshCw className="h-7 w-7 animate-spin" />
         </div>
         <div className="space-y-2">
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#1d9e75]">Attempt #{attemptId}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#1d9e75]">Attempt #{attemptNumber ?? 1}</p>
           <h1 className="text-2xl font-black tracking-tight text-[#13251d]">
             Preparing Your In-Depth Report
           </h1>
