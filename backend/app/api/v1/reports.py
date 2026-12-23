@@ -1,15 +1,45 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from collections import defaultdict
+from datetime import timezone
+from typing import Any, Dict, List
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
-from typing import Any
-from app.db.session import get_db
-from app.models.domain import User, Attempt, AttemptStatusEnum, Report
+from sqlalchemy.orm import Session, joinedload
+
 from app.api.dependencies import get_current_user
+from app.db.session import get_db
+from app.models.domain import (
+    Attempt,
+    AttemptAnswer,
+    AttemptStatusEnum,
+    Question,
+    Report,
+    Test,
+    User,
+    WorkflowStatusEnum,
+)
 from app.schemas.common import StandardResponse
+from app.services import recommendation_service, report_service, student_longitudinal_profile
+from app.services.auto_close import auto_close_expired_attempts
 
 router = APIRouter()
 
-from app.services import report_service, student_longitudinal_profile, recommendation_service
+CONCEPT_TAGS = {
+    "CONCEPT-GAP",
+    "APPLIED-LOGIC-GAP",
+    "CAUSAL-BREAK",
+    "DIRECTION-REVERSAL",
+    "WEIGHT-FORMULA",
+}
+FACT_TAGS = {
+    "FACT-SWAP",
+    "STATUTORY-CONFUSION",
+    "EXTREME-TRAP",
+}
+TECHNIQUE_TAGS = {
+    "NEG-STEM-MISS",
+    "ELIMINATION-FAIL",
+}
 
 
 def _get_submitted_attempt(db: Session, attempt_id: int, user_id: int) -> Attempt:
@@ -20,6 +50,9 @@ def _get_submitted_attempt(db: Session, attempt_id: int, user_id: int) -> Attemp
     ).first()
     if not attempt:
         raise HTTPException(status_code=404, detail="Attempt not found")
+    if attempt.status == AttemptStatusEnum.IN_PROGRESS:
+        auto_close_expired_attempts(db, user_id=user_id, attempt_ids=[attempt_id])
+        db.refresh(attempt)
     if attempt.status != AttemptStatusEnum.SUBMITTED:
         raise HTTPException(
             status_code=409,
@@ -31,18 +64,331 @@ def _get_submitted_attempt(db: Session, attempt_id: int, user_id: int) -> Attemp
         )
     return attempt
 
+
+def _tag_category(tag: str) -> str:
+    up = tag.upper()
+    if up in CONCEPT_TAGS:
+        return "CONCEPT"
+    if up in FACT_TAGS:
+        return "FACT"
+    if up in TECHNIQUE_TAGS:
+        return "TECHNIQUE"
+    return "OTHER"
+
+
 @router.get("/evolution")
 def get_evolution_profile(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
     profile = student_longitudinal_profile.build_student_longitudinal_profile(db, current_user.id)
     return StandardResponse(success=True, message="Evolution profile retrieved", data=profile)
+
 
 @router.get("/recommendations")
 def get_report_recommendations(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
     recommendations = recommendation_service.get_personalized_recommendations(db, current_user.id)
     return StandardResponse(success=True, message="Recommendations retrieved", data=recommendations)
 
+
+@router.get("/patterns")
+def get_multi_paper_patterns(
+    limit: int = Query(10, ge=1, le=100, description="Number of most recent papers to analyze (e.g. 5, 10, 20)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Any:
+    """Honest, deterministic multi-paper mistake pattern & trend analysis."""
+    auto_close_expired_attempts(db, user_id=current_user.id)
+
+    all_submitted = (
+        db.query(Attempt)
+        .options(joinedload(Attempt.test))
+        .filter(
+            Attempt.user_id == current_user.id,
+            Attempt.is_deleted.is_(False),
+            Attempt.status == AttemptStatusEnum.SUBMITTED,
+        )
+        .order_by(Attempt.start_time.asc(), Attempt.id.asc())
+        .all()
+    )
+
+    if not all_submitted:
+        return StandardResponse(
+            success=True,
+            message="No submitted papers yet",
+            data={
+                "paperCount": 0,
+                "totalSubmittedCount": 0,
+                "limit": limit,
+                "overallAvgScore": None,
+                "overallAvgAccuracy": None,
+                "scoreTrend": [],
+                "conceptVsFactOverall": {"conceptCount": 0, "factCount": 0, "techniqueCount": 0, "conceptPct": 0, "factPct": 0, "techniquePct": 0},
+                "conceptVsFactShift": None,
+                "recurringMistakes": [],
+                "overcomeMistakes": [],
+                "persistentWeaknesses": [],
+                "confidenceTrend": None,
+                "boundaryNote": "Patterns are computed strictly from your submitted attempts and tagged wrong answers. No exam score, rank, or selection prediction is made.",
+            },
+        )
+
+    window = all_submitted[-limit:]
+    attempt_ids = [a.id for a in window]
+    test_ids = sorted({a.test_id for a in window if a.test_id is not None})
+
+    reports_by_att = {
+        r.attempt_id: r
+        for r in db.query(Report).filter(
+            Report.attempt_id.in_(attempt_ids),
+            Report.is_deleted.is_(False),
+        ).all()
+    }
+    q_count_by_test = {
+        tid: int(cnt)
+        for tid, cnt in (
+            db.query(Question.test_id, func.count(Question.id))
+            .filter(
+                Question.test_id.in_(test_ids),
+                Question.is_deleted.is_(False),
+                Question.status == WorkflowStatusEnum.PUBLISHED,
+            )
+            .group_by(Question.test_id)
+            .all()
+        )
+    } if test_ids else {}
+
+    answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id.in_(attempt_ids)).all()
+    q_ids = sorted({a.question_id for a in answers if a.question_id is not None})
+    q_map: Dict[int, Question] = {}
+    if q_ids:
+        for q in db.query(Question).options(joinedload(Question.topic)).filter(Question.id.in_(q_ids)).all():
+            q_map[q.id] = q
+
+    ans_by_att: Dict[int, List[AttemptAnswer]] = defaultdict(list)
+    for a in answers:
+        ans_by_att[a.attempt_id].append(a)
+
+    n = len(window)
+    split_idx = n // 2 if n >= 2 else 0
+
+    total_concept = 0
+    total_fact = 0
+    total_tech = 0
+    early_counts = {"concept": 0, "fact": 0, "tech": 0, "sureShotTotal": 0, "sureShotWrong": 0}
+    recent_counts = {"concept": 0, "fact": 0, "tech": 0, "sureShotTotal": 0, "sureShotWrong": 0}
+    conf_totals: Dict[str, Dict[str, int]] = defaultdict(lambda: {"total": 0, "correct": 0})
+
+    tag_stats: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"tag": "", "category": "", "total": 0, "early": 0, "recent": 0, "papers": set()}
+    )
+    topic_early: Dict[str, Dict[str, int]] = defaultdict(lambda: {"att": 0, "cor": 0})
+    topic_recent: Dict[str, Dict[str, int]] = defaultdict(lambda: {"att": 0, "cor": 0})
+
+    score_trend: List[Dict[str, Any]] = []
+    scores_list: List[float] = []
+    acc_list: List[float] = []
+
+    for idx, att in enumerate(window):
+        paper_num = idx + 1
+        is_recent = idx >= split_idx if n >= 2 else True
+        bucket_half = recent_counts if is_recent else early_counts
+        rep = reports_by_att.get(att.id)
+        test = att.test
+        max_q = q_count_by_test.get(att.test_id, 0)
+        max_score = round(max_q * float(test.correct_marks if test else 2.0), 2)
+
+        p_concept = 0
+        p_fact = 0
+        p_tech = 0
+        p_sure_wrong = 0
+        p_tags: Dict[str, int] = defaultdict(int)
+
+        for ans in ans_by_att.get(att.id, []):
+            if ans.is_skipped or not ans.selected_option:
+                continue
+            q = q_map.get(ans.question_id)
+            conf_key = ans.confidence_level.value if ans.confidence_level else "UNKNOWN"
+            conf_totals[conf_key]["total"] += 1
+            if ans.is_correct:
+                conf_totals[conf_key]["correct"] += 1
+
+            is_sure = conf_key in ("HUNDRED_PERCENT", "FAIRLY_SURE")
+            if is_sure:
+                bucket_half["sureShotTotal"] += 1
+                if not ans.is_correct:
+                    bucket_half["sureShotWrong"] += 1
+                    p_sure_wrong += 1
+
+            if q and q.topic and q.topic.name:
+                t_bucket = topic_recent[q.topic.name] if is_recent else topic_early[q.topic.name]
+                t_bucket["att"] += 1
+                if ans.is_correct:
+                    t_bucket["cor"] += 1
+
+            if not ans.is_correct and q and isinstance(q.diagnostic_json, dict):
+                opt_diag = (q.diagnostic_json.get("options") or {}).get(ans.selected_option.strip().lower()) or {}
+                for tag in opt_diag.get("error_tags") or []:
+                    up = str(tag).upper()
+                    cat = _tag_category(up)
+                    if cat == "CONCEPT":
+                        p_concept += 1
+                        total_concept += 1
+                        bucket_half["concept"] += 1
+                    elif cat == "FACT":
+                        p_fact += 1
+                        total_fact += 1
+                        bucket_half["fact"] += 1
+                    elif cat == "TECHNIQUE":
+                        p_tech += 1
+                        total_tech += 1
+                        bucket_half["tech"] += 1
+                    p_tags[up] += 1
+                    ts = tag_stats[up]
+                    ts["tag"] = up
+                    ts["category"] = cat
+                    ts["total"] += 1
+                    ts["papers"].add(paper_num)
+                    if is_recent:
+                        ts["recent"] += 1
+                    else:
+                        ts["early"] += 1
+
+        sc = round(float(rep.total_score), 2) if rep and rep.total_score is not None else 0.0
+        ac = round(float(rep.accuracy), 1) if rep and rep.accuracy is not None else 0.0
+        scores_list.append(sc)
+        acc_list.append(ac)
+        dt = att.start_time
+        if dt and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+
+        top_paper_tag = max(p_tags.items(), key=lambda x: x[1])[0] if p_tags else None
+        score_trend.append(
+            {
+                "paperNumber": paper_num,
+                "attemptId": str(att.id),
+                "testTitle": test.title if test else f"Test #{att.test_id}",
+                "date": dt.isoformat() if dt else "",
+                "score": sc,
+                "maxScore": max_score,
+                "accuracy": ac,
+                "conceptErrors": p_concept,
+                "factErrors": p_fact,
+                "techniqueErrors": p_tech,
+                "sureShotWrong": p_sure_wrong,
+                "topMistakeTag": top_paper_tag,
+            }
+        )
+
+    tot_err = total_concept + total_fact + total_tech
+    concept_vs_fact_overall = {
+        "conceptCount": total_concept,
+        "factCount": total_fact,
+        "techniqueCount": total_tech,
+        "conceptPct": round((total_concept / tot_err) * 100) if tot_err else 0,
+        "factPct": round((total_fact / tot_err) * 100) if tot_err else 0,
+        "techniquePct": round((total_tech / tot_err) * 100) if tot_err else 0,
+    }
+
+    early_count_papers = max(1, split_idx) if n >= 2 else 1
+    recent_count_papers = max(1, n - split_idx) if n >= 2 else 1
+
+    recurring_mistakes = []
+    overcome_mistakes = []
+    persistent_weaknesses = []
+
+    for up, ts in sorted(tag_stats.items(), key=lambda kv: (-kv[1]["total"], kv[0])):
+        early_rate = round(ts["early"] / early_count_papers, 2) if n >= 2 else 0.0
+        recent_rate = round(ts["recent"] / recent_count_papers, 2)
+        papers_sorted = sorted(ts["papers"])
+        item = {
+            "tag": up,
+            "category": ts["category"],
+            "totalCount": ts["total"],
+            "papersAffected": papers_sorted,
+            "earlyPerPaper": early_rate,
+            "recentPerPaper": recent_rate,
+        }
+        if len(papers_sorted) >= 2 or ts["total"] >= 3:
+            recurring_mistakes.append(item)
+        if n >= 2 and early_rate >= 1.0 and recent_rate <= early_rate * 0.5:
+            overcome_mistakes.append({**item, "status": "REDUCED"})
+        elif recent_rate >= 1.0:
+            persistent_weaknesses.append({**item, "status": "PERSISTENT"})
+
+    topic_improvements = []
+    if n >= 2:
+        for t_name, e_stat in topic_early.items():
+            r_stat = topic_recent.get(t_name)
+            if not r_stat or e_stat["att"] < 2 or r_stat["att"] < 2:
+                continue
+            e_acc = round((e_stat["cor"] / e_stat["att"]) * 100)
+            r_acc = round((r_stat["cor"] / r_stat["att"]) * 100)
+            if e_acc < 60 and r_acc >= e_acc + 15:
+                topic_improvements.append(
+                    {"topic": t_name, "earlyAccuracy": e_acc, "recentAccuracy": r_acc}
+                )
+
+    concept_vs_fact_shift = None
+    if n >= 2:
+        e_tot = early_counts["concept"] + early_counts["fact"] + early_counts["tech"]
+        r_tot = recent_counts["concept"] + recent_counts["fact"] + recent_counts["tech"]
+        concept_vs_fact_shift = {
+            "earlyPapersCount": split_idx,
+            "recentPapersCount": n - split_idx,
+            "early": {
+                "conceptPct": round((early_counts["concept"] / e_tot) * 100) if e_tot else 0,
+                "factPct": round((early_counts["fact"] / e_tot) * 100) if e_tot else 0,
+                "techniquePct": round((early_counts["tech"] / e_tot) * 100) if e_tot else 0,
+            },
+            "recent": {
+                "conceptPct": round((recent_counts["concept"] / r_tot) * 100) if r_tot else 0,
+                "factPct": round((recent_counts["fact"] / r_tot) * 100) if r_tot else 0,
+                "techniquePct": round((recent_counts["tech"] / r_tot) * 100) if r_tot else 0,
+            },
+        }
+        e_ss_err = round((early_counts["sureShotWrong"] / early_counts["sureShotTotal"]) * 100) if early_counts["sureShotTotal"] else None
+        r_ss_err = round((recent_counts["sureShotWrong"] / recent_counts["sureShotTotal"]) * 100) if recent_counts["sureShotTotal"] else None
+    else:
+        e_ss_err = None
+        r_ss_err = None
+
+    confidence_trend = {
+        "earlySureShotWrongPct": e_ss_err,
+        "recentSureShotWrongPct": r_ss_err,
+        "byLevel": [
+            {
+                "level": lvl,
+                "count": vals["total"],
+                "accuracy": round((vals["correct"] / vals["total"]) * 100) if vals["total"] else 0,
+            }
+            for lvl, vals in conf_totals.items()
+            if vals["total"] > 0
+        ],
+    }
+
+    return StandardResponse(
+        success=True,
+        message="Multi-paper patterns retrieved",
+        data={
+            "paperCount": n,
+            "totalSubmittedCount": len(all_submitted),
+            "limit": limit,
+            "overallAvgScore": round(sum(scores_list) / len(scores_list), 2),
+            "overallAvgAccuracy": round(sum(acc_list) / len(acc_list), 1),
+            "scoreTrend": score_trend,
+            "conceptVsFactOverall": concept_vs_fact_overall,
+            "conceptVsFactShift": concept_vs_fact_shift,
+            "recurringMistakes": recurring_mistakes[:10],
+            "overcomeMistakes": overcome_mistakes[:8],
+            "topicImprovements": topic_improvements[:8],
+            "persistentWeaknesses": persistent_weaknesses[:8],
+            "confidenceTrend": confidence_trend,
+            "boundaryNote": "Patterns are computed strictly from your saved attempts and tagged wrong answers. No exam score, rank, or selection prediction is made.",
+        },
+    )
+
+
 @router.get("/aggregate")
 def get_aggregate_report(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
+    auto_close_expired_attempts(db, user_id=current_user.id)
     reports = db.query(Report).join(Attempt).filter(
         Attempt.user_id == current_user.id,
         Attempt.is_deleted.is_(False),
@@ -62,9 +408,7 @@ def get_aggregate_report(db: Session = Depends(get_db), current_user: User = Dep
         }
         for report in reports
     ]
-    
     profile = student_longitudinal_profile.build_student_longitudinal_profile(db, current_user.id)
-    
     data = {
         "totalScore": reports[-1].total_score,
         "accuracy": reports[-1].accuracy,
@@ -75,21 +419,20 @@ def get_aggregate_report(db: Session = Depends(get_db), current_user: User = Dep
         "confidenceAnalytics": [],
         "scoreTrends": score_trends,
         "longitudinalProfile": profile,
-        "topicMastery": current_user.topic_mastery
+        "topicMastery": current_user.topic_mastery,
     }
     return StandardResponse(success=True, message="Aggregate report retrieved", data=data)
+
 
 @router.get("/{attempt_id}")
 def get_attempt_report(attempt_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
     attempt = _get_submitted_attempt(db, attempt_id, current_user.id)
-
     report = report_service.generate_report(db=db, attempt_id=attempt_id, user_id=current_user.id)
     if report.is_deleted:
         raise HTTPException(status_code=404, detail="Report not found")
     error_tag_summary, revision_comparison = report_service.build_diagnostic_and_revision_insights(
         db=db, attempt=attempt, report=report
     )
-    
     data = {
         "attemptId": str(attempt_id),
         "totalScore": report.total_score,
@@ -132,15 +475,17 @@ def get_attempt_report(attempt_id: int, db: Session = Depends(get_db), current_u
         "report_version": report.report_version,
         "rendering_version": report.rendering_version,
         "evaluation_version": report.evaluation_version,
-        "telemetry_version": report.telemetry_version
+        "telemetry_version": report.telemetry_version,
     }
     return StandardResponse(success=True, message="Report retrieved", data=data)
+
 
 @router.get("/{attempt_id}/review")
 def get_report_review(attempt_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
     _get_submitted_attempt(db, attempt_id, current_user.id)
     review_data = report_service.get_detailed_review(db=db, attempt_id=attempt_id, user_id=current_user.id)
     return StandardResponse(success=True, message="Detailed review retrieved", data=review_data)
+
 
 @router.get("/{attempt_id}/behavior")
 def get_behavioral_analysis(attempt_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
