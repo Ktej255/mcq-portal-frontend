@@ -6,6 +6,7 @@ import {
   BarChart3,
   CalendarCheck,
   CalendarPlus,
+  CheckSquare,
   ClipboardCheck,
   Compass,
   Database,
@@ -190,6 +191,7 @@ export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
 
 export const adminNavItems: StudentNavItem[] = [
   { name: "Student Monitor", href: "/admin/students", icon: Eye },
+  { name: "Completion Matrix", href: "/admin/completion", icon: CheckSquare },
   { name: "Weekly Plans", href: "/admin/weekly-plans", icon: CalendarPlus },
   { name: "Admin Console", href: "/admin/dashboard", icon: LayoutDashboard },
   { name: "Yearly Planner", href: "/upsc/yearly-planner", icon: FolderTree },
