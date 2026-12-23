@@ -8,7 +8,7 @@ from app.db.session import get_db
 from app.models.domain import User, Attempt, AttemptAnswer, AttemptStatusEnum, Question, Report, WorkflowStatusEnum
 from app.api.dependencies import get_current_user
 from app.schemas.test_engine import (
-    StartAttemptRequest, StartAttemptResponse, QuestionResponse, 
+    StartAttemptRequest, StartAttemptResponse, QuestionResponse,
     SaveAnswerRequest, SaveAnswersRequest, SaveAnswerResponse, ReportResponse, HistoryItemResponse,
     EventBatchRequest
 )
@@ -19,6 +19,7 @@ from app.services.event_auditor import event_auditor
 from app.services.domain_contracts import CanonicalExamEvent
 from app.services.attempt_lock_manager import AttemptLockManager, AttemptLockError
 from app.services.attempt_reconciliation_engine import AttemptReconciliationEngine
+from app.services.auto_close import auto_close_expired_attempts
 import logging
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,10 @@ def _attempt_number_for(db: Session, attempt: Attempt) -> int:
 
 @router.get("/history", response_model=StandardResponse[List[HistoryItemResponse]])
 def get_attempt_history(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    try:
+        auto_close_expired_attempts(db, user_id=current_user.id)
+    except Exception as exc:
+        logger.warning(f"auto_close_expired_attempts warning in history: {exc}")
     attempts = (
         db.query(Attempt)
         .options(joinedload(Attempt.test))
@@ -96,7 +101,6 @@ def get_attempt_history(db: Session = Depends(get_db), current_user: User = Depe
         )
         q_count_by_test = {tid: int(cnt) for tid, cnt in rows}
 
-    # Compute 1-based attempt number per test for this student
     per_test_counter = defaultdict(int)
     number_by_attempt = {}
     for att in attempts:
@@ -128,12 +132,17 @@ def get_attempt_history(db: Session = Depends(get_db), current_user: User = Depe
         })
     return StandardResponse(success=True, message="History retrieved", data=result)
 
+
 @router.post("/start", response_model=StandardResponse[StartAttemptResponse])
 def start_test_attempt(
-    request: StartAttemptRequest, 
-    db: Session = Depends(get_db), 
+    request: StartAttemptRequest,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    try:
+        auto_close_expired_attempts(db, user_id=current_user.id)
+    except Exception as exc:
+        logger.warning(f"auto_close_expired_attempts warning in start: {exc}")
     attempt = start_attempt(db, current_user.id, request)
     if attempt.is_deleted:
         raise HTTPException(status_code=404, detail="Attempt not found")
@@ -156,6 +165,7 @@ def start_test_attempt(
         "status": attempt.status
     })
 
+
 @router.get("/{attempt_id}/questions", response_model=StandardResponse[List[QuestionResponse]])
 def fetch_questions(
     attempt_id: int,
@@ -166,8 +176,8 @@ def fetch_questions(
     questions = get_attempt_questions(db, attempt_id, current_user.id)
     return StandardResponse(success=True, message="Questions retrieved successfully", data=questions)
 
+
 def _lock_for_save(db: Session, attempt_id: int, user_id: int) -> None:
-    # Priority 2: Lock governance before any write
     try:
         AttemptLockManager.lock_for_save(db, attempt_id, user_id)
     except AttemptLockError as e:
@@ -180,12 +190,11 @@ def get_attempt_state(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Everything the exam screen needs to open or reopen an attempt.
-
-    The clock comes from the server (time left, not a client countdown), and
-    the answers already saved come back so an interrupted exam continues on
-    any device.
-    """
+    """Everything the exam screen needs to open or reopen an attempt."""
+    try:
+        auto_close_expired_attempts(db, user_id=current_user.id)
+    except Exception as exc:
+        logger.warning(f"auto_close_expired_attempts warning in state: {exc}")
     attempt = _get_owned_attempt(db, attempt_id, current_user.id)
     test = attempt.test
     in_progress = attempt.status == AttemptStatusEnum.IN_PROGRESS
@@ -249,20 +258,13 @@ def save_test_answers(
 
 
 def _finish_report(db: Session, attempt_id: int, user_id: int) -> None:
-    """Reconciliation audit, then the report pipeline, inside this request.
-
-    This used to be handed to a background task. On serverless hosting work
-    after the response is not guaranteed to run, which left reports stuck on
-    "pending" and the revision queue empty.
-    """
     try:
         rec = AttemptReconciliationEngine.reconcile(db, attempt_id)
         if rec.status == "FORENSIC_DIVERGENCE":
             logger.warning(
                 f"FORENSIC_DIVERGENCE on attempt {attempt_id}: "
                 f"{len(rec.divergences)} divergences detected. "
-                f"Summary: {rec.summary} | "
-                f"Divergences: {rec.divergences}"
+                f"Summary: {rec.summary} | Divergences: {rec.divergences}"
             )
         elif rec.status == "INSUFFICIENT_DATA":
             logger.info(f"Reconciliation INSUFFICIENT_DATA for attempt {attempt_id}: {rec.summary}")
@@ -282,7 +284,6 @@ def submit_test(
 ):
     _get_owned_attempt(db, attempt_id, current_user.id)
 
-    # Priority 2: Idempotent submit — a repeat returns the existing report
     try:
         locked_attempt = AttemptLockManager.lock_for_submit(db, attempt_id, current_user.id)
     except AttemptLockError as e:
@@ -295,7 +296,6 @@ def submit_test(
         ).first()
         if existing_report:
             if existing_report.processing_status != "COMPLETED":
-                # An earlier run did not finish; a retry completes it.
                 logger.info(f"Submit retry: finishing report for attempt {attempt_id}")
                 _finish_report(db, attempt_id, current_user.id)
                 db.refresh(existing_report)
@@ -311,6 +311,7 @@ def submit_test(
 
     return StandardResponse(success=True, message="Test submitted. Your report is ready.", data=report)
 
+
 @router.post("/{attempt_id}/events", response_model=StandardResponse[dict])
 def record_exam_events(
     attempt_id: int,
@@ -319,7 +320,6 @@ def record_exam_events(
     current_user: User = Depends(get_current_user)
 ):
     from app.models.domain import ExamEvent
-    # Verify current-user ownership and that the attempt is still writable.
     attempt = _get_owned_attempt(db, attempt_id, current_user.id)
     if attempt.status != AttemptStatusEnum.IN_PROGRESS:
         raise HTTPException(status_code=409, detail="Attempt not valid or already submitted")
@@ -342,7 +342,6 @@ def record_exam_events(
         if invalid_question_ids:
             raise HTTPException(status_code=404, detail="Question not found for this attempt")
 
-    # Audit events for integrity
     audit_results = event_auditor.validate_sequence(request.events)
     if not audit_results["is_valid"]:
         logger.warning(f"Event Audit Violations for Attempt {attempt_id}: {audit_results['violations']}")
@@ -356,13 +355,13 @@ def record_exam_events(
             payload=e.payload,
             timestamp=e.timestamp or datetime.now(timezone.utc)
         ))
-    
+
     db.add_all(db_events)
     db.commit()
     ordered_timestamps = sorted(event.timestamp for event in db_events if event.timestamp)
     return StandardResponse(
-        success=True, 
-        message=f"{len(db_events)} events recorded", 
+        success=True,
+        message=f"{len(db_events)} events recorded",
         data={
             "count": len(db_events),
             "audit": audit_results["audit_summary"],
