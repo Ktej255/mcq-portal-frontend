@@ -11,6 +11,8 @@ interface OptionDiagnostic {
   error_tags?: string[];
   reason?: string;
   fix?: string;
+  diagnosis_en?: string;
+  diagnosis_hi?: string;
 }
 
 interface QuestionDiagnostic {
@@ -197,7 +199,6 @@ export function DiagnosticAttemptReport({
 
   return (
     <div className="mt-5 space-y-5 border-t border-[#e2ddd1] pt-5 font-sans text-[#13251d]">
-      {/* 0. Executive Summary FIRST (Score, Accuracy, C/I/U, Time, Subject Breakdown) */}
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-[#b9d9cd] bg-[#eef5f1] p-4">
           <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">Final Score</p>
@@ -234,7 +235,6 @@ export function DiagnosticAttemptReport({
         </section>
       )}
 
-      {/* 1. Revision Progress */}
       {revision && revision.totalAttempts > 0 && (
         <section className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -295,7 +295,53 @@ export function DiagnosticAttemptReport({
         </section>
       )}
 
-      {/* 2. Topic-Wise Coverage & Confidence Calibration */}
+      {(() => {
+        const CONCEPT_TAGS = new Set(["CONCEPT-GAP", "APPLIED-LOGIC-GAP", "CAUSAL-BREAK", "DIRECTION-REVERSAL", "WEIGHT-FORMULA"]);
+        const FACT_TAGS = new Set(["FACT-SWAP", "STATUTORY-CONFUSION", "EXTREME-TRAP"]);
+        const TECH_TAGS = new Set(["NEG-STEM-MISS", "ELIMINATION-FAIL"]);
+        let c = 0; let f = 0; let t = 0;
+        for (const b of errorTags) {
+          const up = String(b.tag || "").toUpperCase();
+          const n = Number(b.count) || 0;
+          if (CONCEPT_TAGS.has(up)) c += n;
+          else if (FACT_TAGS.has(up)) f += n;
+          else if (TECH_TAGS.has(up)) t += n;
+        }
+        const tot = c + f + t;
+        if (tot === 0) return null;
+        const cPct = Math.round((c / tot) * 100);
+        const fPct = Math.round((f / tot) * 100);
+        const tPct = Math.round((t / tot) * 100);
+        const verdict =
+          c > f + 1 || (c >= 2 && f === 0)
+            ? "Lagging mainly in Concepts & Application"
+            : f > c + 1 || (f >= 2 && c === 0)
+            ? "Lagging mainly in Facts & Recall"
+            : t > Math.max(c, f) && t >= 2
+            ? "Losing marks mainly to Elimination / Question-Reading Errors"
+            : "Mixed Concept & Fact gaps";
+        return (
+          <section className="rounded-xl border border-[#e2ddd1] bg-white p-5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">Concept vs. Fact Diagnosis</p>
+                <h3 className="mt-1 text-base font-black text-[#13251d]">{verdict}</h3>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs font-bold">
+                <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-indigo-800">Concept: {c} ({cPct}%)</span>
+                <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-900">Facts: {f} ({fPct}%)</span>
+                <span className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-rose-800">Reading / Elim: {t} ({tPct}%)</span>
+              </div>
+            </div>
+            <div className="flex h-3 w-full overflow-hidden rounded-full border border-[#e2ddd1] bg-[#f4efe4]">
+              {cPct > 0 && <div className="h-full bg-indigo-600" style={{ width: `${cPct}%` }} />}
+              {fPct > 0 && <div className="h-full bg-amber-500" style={{ width: `${fPct}%` }} />}
+              {tPct > 0 && <div className="h-full bg-rose-600" style={{ width: `${tPct}%` }} />}
+            </div>
+          </section>
+        );
+      })()}
+
       <div className="grid gap-5 lg:grid-cols-2">
         <section className="rounded-xl border border-[#e2ddd1] bg-white p-5">
           <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">Topic-Wise Coverage &amp; Accuracy</p>
@@ -356,7 +402,6 @@ export function DiagnosticAttemptReport({
         </section>
       </div>
 
-      {/* 3. Aggregated Error-Tag Diagnosis */}
       <section className="rounded-xl border border-[#e2ddd1] bg-white p-5">
         <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">Error-Tag Diagnosis (Wrong Answers)</p>
         {errorTags.length === 0 ? (
@@ -382,7 +427,6 @@ export function DiagnosticAttemptReport({
         )}
       </section>
 
-      {/* 4. Question-by-Question Diagnostic Review */}
       <section className="rounded-xl border border-[#e2ddd1] bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#ece7dc] pb-4">
           <div>
@@ -550,7 +594,14 @@ export function DiagnosticAttemptReport({
                               </span>
                             ))}
                           </div>
-                          {selectedDiag.reason && <p className="text-sm text-rose-950">{selectedDiag.reason}</p>}
+                          {(selectedDiag.reason || selectedDiag.diagnosis_en || selectedDiag.diagnosis_hi) && (
+                            <div className="text-sm text-rose-950">
+                              <BilingualText
+                                textEn={selectedDiag.reason || selectedDiag.diagnosis_en}
+                                textHi={selectedDiag.diagnosis_hi}
+                              />
+                            </div>
+                          )}
                           {selectedDiag.fix && (
                             <p className="text-sm text-[#1a3a2a]">
                               <span className="font-bold">How to fix: </span>
@@ -594,7 +645,14 @@ export function DiagnosticAttemptReport({
                                     </span>
                                   ))}
                                 </div>
-                                {entry.reason && <p className="text-[#2f3b34]">{entry.reason}</p>}
+                                {(entry.reason || entry.diagnosis_en || entry.diagnosis_hi) && (
+                                  <div className="text-[#2f3b34]">
+                                    <BilingualText
+                                      textEn={entry.reason || entry.diagnosis_en}
+                                      textHi={entry.diagnosis_hi}
+                                    />
+                                  </div>
+                                )}
                                 {entry.fix && (
                                   <p className="text-[#1a3a2a]">
                                     <span className="font-bold">Fix: </span>
