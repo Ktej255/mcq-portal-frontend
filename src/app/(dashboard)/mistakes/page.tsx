@@ -6,11 +6,17 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Loader2,
+  Play,
   Printer,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
+  X,
+  XCircle,
 } from "lucide-react";
 import { ProtectedRoute } from "@/components/shared/ProtectedRoute";
 import { BilingualText } from "@/components/shared/BilingualText";
@@ -80,6 +86,12 @@ function MyMistakesContent() {
   const [search, setSearch] = useState("");
   const [lang, setLang] = useState<"EN" | "HI" | "BOTH">("EN");
 
+  // Interactive Practice Mistakes Drill state (does NOT touch official attempt history!)
+  const [drillItems, setDrillItems] = useState<MistakeBankItem[] | null>(null);
+  const [drillIdx, setDrillIdx] = useState(0);
+  const [drillPicked, setDrillPicked] = useState<Record<number, string>>({});
+  const [drillFinished, setDrillFinished] = useState(false);
+
   const loadBank = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -126,6 +138,27 @@ function MyMistakesContent() {
     });
   }, [data, tab, subjectFilter, testFilter, confFilter, search]);
 
+  const startDrill = (items: MistakeBankItem[]) => {
+    if (items.length === 0) return;
+    setDrillItems(items.slice());
+    setDrillIdx(0);
+    setDrillPicked({});
+    setDrillFinished(false);
+  };
+
+  const drillStats = useMemo(() => {
+    if (!drillItems) return { right: 0, wrong: 0, total: 0 };
+    let right = 0;
+    let wrong = 0;
+    for (const it of drillItems) {
+      const p = drillPicked[it.questionId];
+      if (!p) continue;
+      if (p === it.correctOption) right += 1;
+      else wrong += 1;
+    }
+    return { right, wrong, total: drillItems.length };
+  }, [drillItems, drillPicked]);
+
   return (
     <main className="mx-auto max-w-6xl space-y-6 bg-[#fcf9f2] p-4 sm:p-6 font-sans text-[#13251d]">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[#e2ddd1] pb-5">
@@ -137,7 +170,7 @@ function MyMistakesContent() {
             My Mistakes &amp; Lucky Guesses
           </h1>
           <p className="text-sm text-[#5d675f] max-w-2xl">
-            Every wrong answer across all your submitted papers appears here automatically — no need to open each report one by one.
+            Every wrong answer across all submitted papers appears here automatically. Use <strong className="text-[#13251d]">Practice Drill</strong> to re-solve them without affecting your official test history.
           </p>
         </div>
 
@@ -156,6 +189,16 @@ function MyMistakesContent() {
               </button>
             ))}
           </div>
+          {!loading && activeList.length > 0 && (
+            <Button
+              type="button"
+              onClick={() => startDrill(activeList)}
+              className="min-h-10 bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
+            >
+              <Play className="mr-1.5 h-4 w-4" />
+              Practice Drill ({activeList.length})
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -165,12 +208,6 @@ function MyMistakesContent() {
             <Printer className="mr-1.5 h-4 w-4" />
             Print / PDF
           </Button>
-          <Link href="/simulation/lobby">
-            <Button className="min-h-10 bg-[#1a3a2a] text-white font-bold">
-              Assigned MCQs
-              <ArrowRight className="ml-1.5 h-4 w-4" />
-            </Button>
-          </Link>
         </div>
       </header>
 
@@ -192,7 +229,6 @@ function MyMistakesContent() {
 
       {!loading && !error && data && (
         <>
-          {/* Summary KPIs */}
           <section className="grid gap-3 grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-rose-200 bg-white p-4">
               <p className="text-[10px] font-black uppercase tracking-wider text-rose-700">Wrong (To Fix)</p>
@@ -212,7 +248,6 @@ function MyMistakesContent() {
             </div>
           </section>
 
-          {/* Tabs */}
           <div className="flex flex-wrap gap-2 print:hidden">
             <button
               type="button"
@@ -252,7 +287,6 @@ function MyMistakesContent() {
             </button>
           </div>
 
-          {/* Filters */}
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 rounded-xl border border-[#e2ddd1] bg-white p-3.5 print:hidden">
             <div className="relative">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#788079]" />
@@ -427,6 +461,189 @@ function MyMistakesContent() {
             </div>
           )}
         </>
+      )}
+
+      {/* Interactive Practice Mistakes Drill Modal (zero impact on official test history) */}
+      {drillItems && drillItems.length > 0 && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[200] flex flex-col bg-[#fcf9f2]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2ddd1] bg-white px-4 sm:px-6 py-3">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-widest text-[#1d9e75]">
+                Practice Mode (Does not affect official scores)
+              </p>
+              <h2 className="text-base sm:text-lg font-black text-[#13251d]">
+                {drillFinished
+                  ? `Drill Complete: ${drillStats.right} / ${drillStats.total} Correct`
+                  : `Question ${drillIdx + 1} of ${drillItems.length} · ${drillStats.right}✓ ${drillStats.wrong}✗`}
+              </h2>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-lg border border-[#d8d1c2] bg-white p-0.5 text-[11px] font-bold">
+                {(["EN", "HI", "BOTH"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setLang(m)}
+                    className={`rounded px-2.5 py-1 ${
+                      lang === m ? "bg-[#1a3a2a] text-white" : "text-[#4f5952]"
+                    }`}
+                  >
+                    {m === "EN" ? "EN" : m === "HI" ? "हि" : "Both"}
+                  </button>
+                ))}
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setDrillItems(null)}>
+                <X className="mr-1 h-4 w-4" /> Close
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-4 sm:p-8">
+            <div className="mx-auto max-w-3xl">
+              {drillFinished ? (
+                <div className="rounded-2xl border border-[#e2ddd1] bg-white p-8 text-center space-y-5">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#eef5f1] text-[#1a3a2a]">
+                    <CheckCircle2 className="h-7 w-7 text-[#1d9e75]" />
+                  </div>
+                  <h3 className="text-2xl font-black text-[#13251d]">
+                    {drillStats.right} / {drillStats.total} Correct
+                  </h3>
+                  <p className="text-sm text-[#5d675f]">
+                    Accuracy: <strong>{Math.round((drillStats.right / Math.max(1, drillStats.total)) * 100)}%</strong> · Missed in this drill: <strong className="text-rose-700">{drillStats.wrong}</strong>
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-3">
+                    {drillStats.wrong > 0 && (
+                      <Button
+                        onClick={() => {
+                          const missed = drillItems.filter((it) => drillPicked[it.questionId] !== it.correctOption);
+                          startDrill(missed);
+                        }}
+                        className="bg-rose-700 hover:bg-rose-800 text-white font-bold"
+                      >
+                        <RotateCcw className="mr-1.5 h-4 w-4" />
+                        Retry Missed ({drillStats.wrong})
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      onClick={() => startDrill(drillItems)}
+                      className="font-bold border-[#1a3a2a] text-[#1a3a2a]"
+                    >
+                      Restart Full Drill
+                    </Button>
+                    <Button variant="ghost" onClick={() => setDrillItems(null)}>
+                      Back to Mistake Bank
+                    </Button>
+                  </div>
+                </div>
+              ) : (() => {
+                const cur = drillItems[drillIdx];
+                const opts = getOptList(cur.optionsEn, cur.optionsHi);
+                const picked = drillPicked[cur.questionId];
+                const isAnswered = Boolean(picked);
+                const isRight = picked === cur.correctOption;
+
+                return (
+                  <div className="rounded-2xl border border-[#e2ddd1] bg-white p-5 sm:p-6 space-y-5 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-[#1d9e75]">{cur.subject} · {cur.topic}</span>
+                      <span className="rounded border border-[#e2ddd1] bg-[#f8f6f1] px-2 py-0.5 font-semibold text-[#5d675f]">
+                        {cur.testTitle}
+                      </span>
+                    </div>
+
+                    <div className="text-[15px] sm:text-[16px] font-medium leading-[1.68] text-[#13251d]">
+                      {lang === "EN" && <BilingualText textEn={cur.textEn} singleLanguage="EN" />}
+                      {lang === "HI" && <BilingualText textHi={cur.textHi || cur.textEn} singleLanguage="HI" />}
+                      {lang === "BOTH" && <BilingualText textEn={cur.textEn} textHi={cur.textHi} />}
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {opts.map((opt) => {
+                        const isCor = opt.key === cur.correctOption;
+                        const isSel = opt.key === picked;
+                        let cls = "border-[#d8d1c2] bg-white hover:border-[#1a3a2a] hover:bg-[#faf8f3]";
+                        if (isAnswered) {
+                          if (isCor) cls = "border-emerald-500 bg-emerald-50 text-emerald-950";
+                          else if (isSel) cls = "border-rose-400 bg-rose-50 text-rose-950";
+                          else cls = "border-[#ece7dc] bg-[#faf8f3] opacity-75";
+                        }
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            disabled={isAnswered}
+                            onClick={() => setDrillPicked((prev) => ({ ...prev, [cur.questionId]: opt.key }))}
+                            className={`w-full text-left flex items-start gap-3 rounded-xl border p-3.5 text-[14px] transition ${cls}`}
+                          >
+                            <span
+                              className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-bold ${
+                                isAnswered && isCor
+                                  ? "bg-emerald-600 text-white"
+                                  : isAnswered && isSel
+                                    ? "bg-rose-600 text-white"
+                                    : "bg-[#f1ede4] text-[#4a564f]"
+                              }`}
+                            >
+                              {opt.key}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              {lang === "EN" && <BilingualText textEn={opt.en} singleLanguage="EN" />}
+                              {lang === "HI" && <BilingualText textHi={opt.hi || opt.en} singleLanguage="HI" />}
+                              {lang === "BOTH" && <BilingualText textEn={opt.en} textHi={opt.hi} />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {isAnswered && (
+                      <div className={`rounded-xl border p-4 space-y-2 text-xs ${isRight ? "border-emerald-300 bg-emerald-50" : "border-rose-300 bg-rose-50"}`}>
+                        <p className={`text-sm font-black flex items-center gap-1.5 ${isRight ? "text-emerald-900" : "text-rose-900"}`}>
+                          {isRight ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : <XCircle className="h-4 w-4 text-rose-600" />}
+                          {isRight ? "Correct! You fixed this mistake." : `Wrong — Correct answer is (${cur.correctOption}).`}
+                        </p>
+                        {(cur.explanationEn || cur.explanationHi) && (
+                          <div className="text-[#13251d] leading-relaxed">
+                            {lang === "EN" && <BilingualText textEn={cur.explanationEn} singleLanguage="EN" />}
+                            {lang === "HI" && <BilingualText textHi={cur.explanationHi || cur.explanationEn} singleLanguage="HI" />}
+                            {lang === "BOTH" && <BilingualText textEn={cur.explanationEn} textHi={cur.explanationHi} />}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-2">
+                      <Button
+                        variant="outline"
+                        disabled={drillIdx === 0}
+                        onClick={() => setDrillIdx((i) => Math.max(0, i - 1))}
+                      >
+                        <ChevronLeft className="mr-1 h-4 w-4" /> Prev
+                      </Button>
+                      {drillIdx === drillItems.length - 1 ? (
+                        <Button
+                          onClick={() => setDrillFinished(true)}
+                          className="bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
+                        >
+                          Finish Drill <ArrowRight className="ml-1.5 h-4 w-4" />
+                        </Button>
+                      ) : (
+                        <Button
+                          onClick={() => setDrillIdx((i) => Math.min(drillItems.length - 1, i + 1))}
+                          className="bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
+                        >
+                          Next <ChevronRight className="ml-1 h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );

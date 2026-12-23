@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, RefreshCw, TrendingDown, TrendingUp, XCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Printer, RefreshCw, Search, TrendingDown, TrendingUp, XCircle } from "lucide-react";
 import { BilingualText } from "@/components/shared/BilingualText";
 import { dashboardService, type PerformanceReport } from "@/services/api/dashboardService";
 
 type ReviewFilter = "ALL" | "WRONG" | "SKIPPED" | "CORRECT";
+type ReviewLang = "EN" | "HI" | "BOTH";
 
 interface OptionDiagnostic {
   error_tags?: string[];
@@ -103,6 +104,9 @@ export function DiagnosticAttemptReport({
   const [reviewLoading, setReviewLoading] = useState(true);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ReviewFilter>("ALL");
+  const [reviewSearch, setReviewSearch] = useState("");
+  const [jumpQ, setJumpQ] = useState("");
+  const [reviewLang, setReviewLang] = useState<ReviewLang>("BOTH");
   const [expandedAllOptions, setExpandedAllOptions] = useState<Record<number, boolean>>({});
 
   const loadReview = useCallback(() => {
@@ -187,14 +191,34 @@ export function DiagnosticAttemptReport({
   }, [reviewItems]);
 
   const filteredItems = useMemo(() => {
-    if (filter === "WRONG") return reviewItems.filter((i) => Boolean(i.selected_option) && !i.is_correct);
-    if (filter === "SKIPPED") return reviewItems.filter((i) => !i.selected_option);
-    if (filter === "CORRECT") return reviewItems.filter((i) => Boolean(i.is_correct));
-    return reviewItems;
-  }, [reviewItems, filter]);
+    let base = reviewItems;
+    if (filter === "WRONG") base = base.filter((i) => Boolean(i.selected_option) && !i.is_correct);
+    else if (filter === "SKIPPED") base = base.filter((i) => !i.selected_option);
+    else if (filter === "CORRECT") base = base.filter((i) => Boolean(i.is_correct));
+
+    const qNumTarget = Number(jumpQ.trim());
+    if (jumpQ.trim() && Number.isInteger(qNumTarget) && qNumTarget > 0) {
+      base = base.filter((i, idx) => (i.question_number ?? idx + 1) === qNumTarget);
+    }
+
+    const q = reviewSearch.trim().toLowerCase();
+    if (q) {
+      base = base.filter((i) => {
+        const hay = `${i.text_en ?? ""} ${i.text_hi ?? ""} ${i.topic ?? ""} ${i.explanation_en ?? ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    return base;
+  }, [reviewItems, filter, reviewSearch, jumpQ]);
 
   const toggleAllOptions = (id: number) => {
     setExpandedAllOptions((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderLangText = (en?: string | null, hi?: string | null) => {
+    if (reviewLang === "EN") return <BilingualText textEn={en || hi} singleLanguage="EN" />;
+    if (reviewLang === "HI") return <BilingualText textHi={hi || en} singleLanguage="HI" />;
+    return <BilingualText textEn={en} textHi={hi} />;
   };
 
   return (
@@ -427,7 +451,7 @@ export function DiagnosticAttemptReport({
         )}
       </section>
 
-      <section className="rounded-xl border border-[#e2ddd1] bg-white p-5">
+      <section className="rounded-xl border border-[#e2ddd1] bg-white p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#ece7dc] pb-4">
           <div>
             <p className="text-[10px] font-bold uppercase tracking-widest text-[#1d9e75]">Detailed Review</p>
@@ -435,6 +459,34 @@ export function DiagnosticAttemptReport({
               Question-by-Question Logic ({reviewItems.length} Questions)
             </h3>
           </div>
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <div className="inline-flex rounded-lg border border-[#d6d0c2] bg-white p-0.5 text-[11px] font-bold">
+              {(["EN", "HI", "BOTH"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setReviewLang(m)}
+                  className={`rounded-md px-2.5 py-1 ${
+                    reviewLang === m ? "bg-[#1a3a2a] text-white" : "text-[#4a564f]"
+                  }`}
+                >
+                  {m === "EN" ? "EN" : m === "HI" ? "हि" : "Both"}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#d6d0c2] bg-white px-3 text-xs font-bold text-[#13251d] hover:bg-[#f4f1ea]"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Print / PDF
+            </button>
+          </div>
+        </div>
+
+        {/* Filter + Search + Q# Jump Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
           <div className="flex flex-wrap gap-2">
             {(
               [
@@ -448,7 +500,7 @@ export function DiagnosticAttemptReport({
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`min-h-10 rounded-lg border px-3 text-xs font-bold transition-colors ${
+                className={`min-h-9 rounded-lg border px-3 text-xs font-bold transition-colors ${
                   filter === key
                     ? "border-[#1a3a2a] bg-[#1a3a2a] text-white"
                     : "border-[#d6d0c2] bg-white text-[#13251d] hover:bg-[#f4f1ea]"
@@ -457,6 +509,27 @@ export function DiagnosticAttemptReport({
                 {label}
               </button>
             ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-[#788079]" />
+              <input
+                type="text"
+                value={reviewSearch}
+                onChange={(e) => setReviewSearch(e.target.value)}
+                placeholder="Search keyword…"
+                className="h-8 w-44 rounded-lg border border-[#d6d0c2] bg-[#fdfcf9] pl-8 pr-2.5 text-xs"
+              />
+            </div>
+            <input
+              type="number"
+              min={1}
+              value={jumpQ}
+              onChange={(e) => setJumpQ(e.target.value)}
+              placeholder="Jump Q#"
+              className="h-8 w-24 rounded-lg border border-[#d6d0c2] bg-[#fdfcf9] px-2.5 text-xs font-bold"
+            />
           </div>
         </div>
 
@@ -478,9 +551,9 @@ export function DiagnosticAttemptReport({
             </button>
           </div>
         ) : filteredItems.length === 0 ? (
-          <p className="py-6 text-sm text-[#5b665f]">No questions match the selected filter.</p>
+          <p className="py-6 text-sm text-[#5b665f]">No questions match the selected filter/search.</p>
         ) : (
-          <div className="mt-5 space-y-5">
+          <div className="mt-2 space-y-5">
             {filteredItems.map((item, idx) => {
               const qNum = item.question_number ?? idx + 1;
               const selectedKey = item.selected_option ? item.selected_option.trim().toUpperCase() : null;
@@ -501,7 +574,7 @@ export function DiagnosticAttemptReport({
               return (
                 <article
                   key={item.id}
-                  className={`rounded-xl border p-5 ${
+                  className={`rounded-xl border p-5 break-inside-avoid ${
                     status === "CORRECT"
                       ? "border-emerald-200 bg-emerald-50/25"
                       : status === "WRONG"
@@ -539,7 +612,7 @@ export function DiagnosticAttemptReport({
                   </div>
 
                   <div className="mt-4 text-[15px] md:text-[16px] font-medium leading-[1.65] text-[#13251d]">
-                    <BilingualText textEn={item.text_en} textHi={item.text_hi} />
+                    {renderLangText(item.text_en, item.text_hi)}
                   </div>
 
                   <div className="mt-4 grid gap-2 sm:grid-cols-2">
@@ -563,7 +636,7 @@ export function DiagnosticAttemptReport({
                             {opt.key}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <BilingualText textEn={opt.textEn} textHi={opt.textHi} />
+                            {renderLangText(opt.textEn, opt.textHi)}
                           </div>
                         </div>
                       );
@@ -596,10 +669,7 @@ export function DiagnosticAttemptReport({
                           </div>
                           {(selectedDiag.reason || selectedDiag.diagnosis_en || selectedDiag.diagnosis_hi) && (
                             <div className="text-sm text-rose-950">
-                              <BilingualText
-                                textEn={selectedDiag.reason || selectedDiag.diagnosis_en}
-                                textHi={selectedDiag.diagnosis_hi}
-                              />
+                              {renderLangText(selectedDiag.reason || selectedDiag.diagnosis_en, selectedDiag.diagnosis_hi)}
                             </div>
                           )}
                           {selectedDiag.fix && (
@@ -616,12 +686,12 @@ export function DiagnosticAttemptReport({
                   {(item.explanation_en || item.explanation_hi) && (
                     <div className="mt-3 rounded-lg border border-[#b9d9cd] bg-[#eef5f1] p-4 text-sm leading-relaxed text-[#13251d]">
                       <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#1a3a2a]">Explanation</p>
-                      <BilingualText textEn={item.explanation_en} textHi={item.explanation_hi} />
+                      {renderLangText(item.explanation_en, item.explanation_hi)}
                     </div>
                   )}
 
                   {Object.keys(diagOptions).length > 0 && (
-                    <div className="mt-3">
+                    <div className="mt-3 print:hidden">
                       <button
                         type="button"
                         onClick={() => toggleAllOptions(item.id)}
@@ -647,10 +717,7 @@ export function DiagnosticAttemptReport({
                                 </div>
                                 {(entry.reason || entry.diagnosis_en || entry.diagnosis_hi) && (
                                   <div className="text-[#2f3b34]">
-                                    <BilingualText
-                                      textEn={entry.reason || entry.diagnosis_en}
-                                      textHi={entry.diagnosis_hi}
-                                    />
+                                    {renderLangText(entry.reason || entry.diagnosis_en, entry.diagnosis_hi)}
                                   </div>
                                 )}
                                 {entry.fix && (
