@@ -189,6 +189,71 @@ export interface StudentJourneyResponse {
   weeks: JourneyWeekCard[];
 }
 
+export interface AdminJourneyMetaTopic {
+  id: number;
+  topicSlug: string;
+  unitTitleEn?: string;
+  unitTitleHi?: string;
+  titleEn: string;
+  titleHi: string;
+  isCustom?: boolean;
+  isDynamic?: boolean;
+}
+
+export interface AdminJourneyMetaSubject {
+  subjectSlug: string;
+  titleEn: string;
+  titleHi: string;
+  paperTag?: string;
+  officialNote?: string | null;
+  ownerScope?: string;
+  topics: AdminJourneyMetaTopic[];
+}
+
+export interface AdminJourneyMetaStudent {
+  userId: number | null;
+  email: string;
+  fullName: string;
+  mediums: string[];
+  optionalSubject?: string | null;
+}
+
+export interface AdminJourneyMetaTest {
+  id: number;
+  title: string;
+  medium: string;
+  testType?: string;
+}
+
+export interface AdminJourneyMetaResponse {
+  subjects: AdminJourneyMetaSubject[];
+  students: AdminJourneyMetaStudent[];
+  tests: AdminJourneyMetaTest[];
+}
+
+export interface AdminWeeklyPlanTopicRow {
+  syllabusTopicId: number;
+  subjectTitleEn: string;
+  titleEn: string;
+  titleHi: string;
+  isCarryForward: boolean;
+  studentMarkedStudied: boolean;
+}
+
+export interface AdminWeeklyPlanRow {
+  id: number;
+  studentEmail: string;
+  studentName: string;
+  weekNumber: number;
+  weekStartDate: string | null;
+  weekEndDate: string | null;
+  linkedTestId: number | null;
+  linkedTestTitle: string | null;
+  linkedTestMedium: string | null;
+  mentorNote: string | null;
+  topics: AdminWeeklyPlanTopicRow[];
+}
+
 export const journeyService = {
   getMyJourney: async (): Promise<StudentJourneyResponse> => {
     const res = await apiClient.get("journey/me");
@@ -225,5 +290,34 @@ export const journeyService = {
       planTopicId: number;
       studentMarkedStudied: boolean;
     };
+  },
+
+  getAdminMeta: async (): Promise<AdminJourneyMetaResponse> => {
+    const res = await apiClient.get("admin/journey/meta");
+    return (res.data?.data ?? res.data) as AdminJourneyMetaResponse;
+  },
+
+  listAdminPlans: async (): Promise<AdminWeeklyPlanRow[]> => {
+    const res = await apiClient.get("admin/journey/plans");
+    return (res.data?.data ?? res.data) as AdminWeeklyPlanRow[];
+  },
+
+  upsertAdminPlans: async (payload: {
+    studentEmails: string[];
+    weekNumber: number;
+    weekStartDate: string;
+    weekEndDate?: string | null;
+    linkedTestId?: number | null;
+    mentorNote?: string | null;
+    syllabusTopicIds: number[];
+    carryForwardTopicIds?: number[];
+  }): Promise<{ planIds: number[]; topicCount: number }> => {
+    const res = await apiClient.post("admin/journey/plans", payload);
+    return (res.data?.data ?? res.data) as { planIds: number[]; topicCount: number };
+  },
+
+  deleteAdminPlan: async (planId: number): Promise<{ deletedId: number }> => {
+    const res = await apiClient.delete(`admin/journey/plans/${planId}`);
+    return (res.data?.data ?? res.data) as { deletedId: number };
   },
 };
