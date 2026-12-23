@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ClipboardList,
   BadgeIndianRupee,
   BookOpen,
@@ -35,11 +36,8 @@ export type StudentNavItem = {
   name: string;
   href: string;
   icon: LucideIcon;
-  /** Subject slug, for subject entries whose href does not end with it. */
   slug?: string;
-  /** When set, the item is shown but disabled with a "Soon" badge. */
   locked?: boolean;
-  /** Matched against the current pathname to drive the active state. */
   match?: (pathname: string, tab: string | null) => boolean;
 };
 
@@ -117,7 +115,7 @@ export function subjectNavItemsFor(
   return [...lockedSubjectNavItems, ...fromApi.filter((item) => !known.has(item.href))];
 }
 
-/** Navigation shown to students (Journey + Prelims MCQs + Results + Phase 2 Mains). */
+/** Navigation shown to students (Journey + Prelims MCQs + Results + My Mistakes + Phase 2 Mains). */
 export const studentNavSections: StudentNavSection[] = [
   {
     label: "Prelims 2027",
@@ -141,6 +139,12 @@ export const studentNavSections: StudentNavSection[] = [
         icon: BarChart3,
         match: (pathname) =>
           pathname.startsWith("/history") || pathname.startsWith("/reports"),
+      },
+      {
+        name: "My Mistakes",
+        href: "/mistakes",
+        icon: AlertTriangle,
+        match: (pathname) => pathname.startsWith("/mistakes"),
       },
       {
         name: "Mains (Phase 2)",

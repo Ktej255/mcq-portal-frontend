@@ -95,6 +95,48 @@ export const isReportReadyForStudent = (report: PerformanceReport): boolean => {
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+export interface MistakeBankItem {
+  questionId: number;
+  questionNumber: number | null;
+  testId: number;
+  testTitle: string;
+  subject: string;
+  topic: string;
+  difficulty: string;
+  textEn: string;
+  textHi: string | null;
+  optionsEn: Record<string, string> | string[] | null;
+  optionsHi: Record<string, string> | string[] | null;
+  correctOption: string;
+  selectedOption: string;
+  confidenceLevel: string | null;
+  timeTakenSeconds: number;
+  explanationEn: string | null;
+  explanationHi: string | null;
+  selectedOptionDiagnosisEn: string | null;
+  selectedOptionDiagnosisHi: string | null;
+  fix: string | null;
+  errorTags: string[];
+  timesMissed: number;
+  latestAttemptId: string;
+  latestDate: string;
+}
+
+export interface MistakeBankResponse {
+  preferredMedium: 'EN' | 'HI';
+  summary: {
+    unresolvedWrongCount: number;
+    resolvedCount: number;
+    sureShotMistakes: number;
+    luckyGuessesCount: number;
+    subjects: string[];
+    tests: { id: number; title: string }[];
+  };
+  wrongItems: MistakeBankItem[];
+  resolvedItems: MistakeBankItem[];
+  luckyGuessItems: MistakeBankItem[];
+}
+
 export interface MultiPaperPatternsReport {
   paperCount: number;
   totalSubmittedCount: number;
@@ -201,6 +243,11 @@ export const dashboardService = {
         status: item.status === 'SUBMITTED' ? 'COMPLETED' : item.status,
       };
     }) as HistoryItem[];
+  },
+
+  getMistakeBank: async (): Promise<MistakeBankResponse> => {
+    const response = await apiClient.get('reports/mistake-bank');
+    return (response.data?.data ?? response.data) as MistakeBankResponse;
   },
 
   getReport: async (attemptId?: string): Promise<PerformanceReport> => {
