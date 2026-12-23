@@ -9,8 +9,13 @@ export interface TestMetadata {
   durationMinutes: number;
   totalQuestions?: number;
   canStart?: boolean;
+  isLocked?: boolean;
+  scheduledOpenAt?: string | null;
   subject: string;
+  medium?: 'EN' | 'HI' | 'BILINGUAL' | string;
+  testType?: 'SECTIONAL' | 'SATURDAY' | string;
   attemptCount?: number;
+  lastAttemptId?: string | null;
   lastAttemptStatus?: 'IN_PROGRESS' | 'SUBMITTED' | null;
   lastAttemptDate?: string | null;
   correct_marks?: number;
@@ -54,7 +59,6 @@ export interface SaveAnswerPayload {
 
 export interface ServerAnswer {
   questionId: string;
-  /** Canonical option letter as stored by the server, e.g. "B". */
   selectedOption: string | null;
   confidence: ConfidenceLevel | null;
   markedForReview: boolean;
@@ -63,19 +67,12 @@ export interface ServerAnswer {
 
 export interface AttemptState {
   attemptId: string;
-  /** 1-based attempt number for this student on this test. */
   attemptNumber?: number;
-  /** CLOSED covers every state in which answers can no longer change. */
   status: 'IN_PROGRESS' | 'CLOSED';
-  /** Seconds left on the server's clock. null when the test has no limit. */
   remainingSeconds: number | null;
   answers: ServerAnswer[];
 }
 
-/**
- * True when the server refused a write because the attempt is over: time ran
- * out or it was already submitted. Not a connection problem, so not retried.
- */
 export function isAttemptClosedError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('response' in error)) return false;
   return (error as { response?: { status?: number } }).response?.status === 409;
@@ -147,14 +144,13 @@ function isQuestionData(value: unknown): value is QuestionData {
 export const examService = {
   getAvailableTests: async (): Promise<TestMetadata[]> => {
     const response = await apiClient.get('tests/available');
-    // Backend wraps: { success, message, data: <payload> }
     const payload = response.data?.data ?? response.data;
     if (!Array.isArray(payload) || !payload.every(isTestMetadata)) {
       throw new TestCatalogResponseError();
     }
     return payload;
   },
-  
+
   getTestById: async (testId: string): Promise<TestMetadata> => {
     const response = await apiClient.get(`tests/${testId}`);
     return response.data?.data ?? response.data;
@@ -163,7 +159,6 @@ export const examService = {
   startAttempt: async (testId: string): Promise<AttemptData> => {
     const response = await apiClient.post(`attempts/start`, { test_id: parseInt(testId) });
     const payload = response.data?.data ?? response.data;
-    // Backend returns attempt_id (snake_case) — normalise to camelCase
     return {
       attemptId: String(payload?.attempt_id ?? payload?.attemptId ?? ''),
       testId: String(payload?.test?.id ?? testId),
@@ -192,11 +187,6 @@ export const examService = {
     return payload;
   },
 
-  /**
-   * Server view of an attempt: its status, the time left on the server's
-   * clock, and the answers already saved. The exam screen opens from this, so
-   * a reload or another device continues the same exam.
-   */
   getAttemptState: async (attemptId: string): Promise<AttemptState> => {
     const response = await apiClient.get(`attempts/${attemptId}/state`);
     const payload = response.data?.data ?? response.data;
@@ -226,8 +216,6 @@ export const examService = {
     });
     if (saveableAnswers.length === 0) return;
 
-    // One request for the whole batch: the final sync of a long paper has to
-    // finish inside the short grace period after time is up.
     const response = await apiClient.put(`attempts/${attemptId}/answers/bulk`, {
       answers: saveableAnswers.map(answer => ({
         question_id: parseInt(answer.questionId),
