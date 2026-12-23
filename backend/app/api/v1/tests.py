@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from typing import Any, Optional, Tuple
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 
 from app.db.session import get_db
@@ -14,6 +14,8 @@ from app.models.domain import (
     User,
     RoleEnum,
     Attempt,
+    AttemptStatusEnum,
+    Report,
     WorkflowStatusEnum,
 )
 from app.api.dependencies import get_current_user
@@ -27,12 +29,6 @@ router = APIRouter()
 def _assignment_visibility(
     db: Session, test_id: int, user: User
 ) -> Tuple[bool, bool, Optional[datetime]]:
-    """
-    Returns (is_assigned_to_user, is_locked_until_schedule, scheduled_open_at_utc).
-    - ADMIN sees every test unlocked for QA, while still seeing the student unlock time if any.
-    - Students assigned with a future scheduled_open_at see the test in the lobby as LOCKED
-      so the UI can display the "Available on <date & IST time>" pop-up.
-    """
     assignments = db.query(TestAssignment).filter(
         TestAssignment.test_id == test_id,
         TestAssignment.is_active == True,
@@ -81,6 +77,11 @@ def _assignment_visibility(
     return True, True, min(future_opens) if future_opens else None
 
 
+def _user_preferred_medium(user: User) -> str:
+    raw = (getattr(user, "preferred_medium", None) or "EN").strip().upper()
+    return "HI" if raw == "HI" else "EN"
+
+
 @router.get("/available")
 def get_available_tests(
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
@@ -90,6 +91,8 @@ def get_available_tests(
     except Exception:
         pass
 
+    now = datetime.now(timezone.utc)
+    pref_medium = _user_preferred_medium(current_user)
     tests = db.query(Test).filter(Test.is_active == True).all()
 
     def natural_sort_key(s):
@@ -97,28 +100,77 @@ def get_available_tests(
 
     tests.sort(key=lambda x: natural_sort_key(x.title))
 
+    all_attempts = (
+        db.query(Attempt)
+        .filter(
+            Attempt.user_id == current_user.id,
+            Attempt.is_deleted.is_(False),
+        )
+        .order_by(Attempt.start_time.asc(), Attempt.id.asc())
+        .all()
+    )
+    att_ids = [a.id for a in all_attempts]
+    reports_by_att = {}
+    if att_ids:
+        for r in (
+            db.query(Report)
+            .filter(Report.attempt_id.in_(att_ids), Report.is_deleted.is_(False))
+            .all()
+        ):
+            reports_by_att[r.attempt_id] = r
+
+    atts_by_test = {}
+    for a in all_attempts:
+        atts_by_test.setdefault(a.test_id, []).append(a)
+
     result = []
     for test in tests:
         is_assigned, is_locked, scheduled_open_at = _assignment_visibility(db, test.id, current_user)
         if not is_assigned:
             continue
 
-        attempts = (
-            db.query(Attempt)
-            .filter(
-                Attempt.test_id == test.id,
-                Attempt.user_id == current_user.id,
-                Attempt.is_deleted.is_(False),
-            )
-            .order_by(Attempt.start_time.asc())
-            .all()
-        )
+        attempts = atts_by_test.get(test.id, [])
         attempt_count = len(attempts)
         last_attempt = attempts[-1] if attempts else None
+        in_prog_attempt = next(
+            (a for a in reversed(attempts) if a.status == AttemptStatusEnum.IN_PROGRESS),
+            None,
+        )
+        submitted_attempts = [a for a in attempts if a.status == AttemptStatusEnum.SUBMITTED]
+        latest_submitted = submitted_attempts[-1] if submitted_attempts else None
+        latest_report = reports_by_att.get(latest_submitted.id) if latest_submitted else None
+
+        submitted_scores = [
+            float(reports_by_att[a.id].total_score)
+            for a in submitted_attempts
+            if a.id in reports_by_att and reports_by_att[a.id].total_score is not None
+        ]
+        best_score = round(max(submitted_scores), 2) if submitted_scores else None
+
         total_questions = count_published_questions(db, test.id)
+        max_score = round(total_questions * float(test.correct_marks or 2.0), 2)
+
+        remaining_seconds = None
+        if in_prog_attempt and in_prog_attempt.start_time:
+            st = in_prog_attempt.start_time
+            if st.tzinfo is None:
+                st = st.replace(tzinfo=timezone.utc)
+            deadline = st + timedelta(minutes=int(test.duration_minutes or 0))
+            remaining_seconds = max(0, int((deadline - now).total_seconds()))
+
         raw_type = getattr(test, "test_type", None) or (
             "SECTIONAL" if "sectional" in (test.title or "").lower() else "SATURDAY"
         )
+
+        # Clean status badge for the card
+        if is_locked:
+            status_badge = "LOCKED"
+        elif in_prog_attempt:
+            status_badge = "IN_PROGRESS"
+        elif latest_submitted:
+            status_badge = "ATTEMPTED"
+        else:
+            status_badge = "NOT_ATTEMPTED"
 
         result.append({
             "id": str(test.id),
@@ -126,24 +178,41 @@ def get_available_tests(
             "description": test.description,
             "durationMinutes": test.duration_minutes,
             "totalQuestions": total_questions,
+            "maxScore": max_score,
             "canStart": total_questions > 0 and not is_locked,
             "isLocked": is_locked,
             "scheduledOpenAt": scheduled_open_at.isoformat() if scheduled_open_at else None,
             "subject": test.subject.name if test.subject else "General",
             "medium": getattr(test, "medium", "EN"),
+            "userPreferredMedium": pref_medium,
             "testType": str(raw_type).upper(),
+            "statusBadge": status_badge,
             "attemptCount": attempt_count,
+            "submittedCount": len(submitted_attempts),
             "lastAttemptId": str(last_attempt.id) if last_attempt else None,
+            "lastSubmittedAttemptId": str(latest_submitted.id) if latest_submitted else None,
+            "inProgressAttemptId": str(in_prog_attempt.id) if in_prog_attempt else None,
+            "remainingSeconds": remaining_seconds,
             "lastAttemptStatus": (
                 last_attempt.status.value
                 if last_attempt and hasattr(last_attempt.status, "value")
                 else (last_attempt.status if last_attempt else None)
             ),
             "lastAttemptDate": (
-                last_attempt.end_time.isoformat()
-                if last_attempt and last_attempt.end_time
-                else (last_attempt.start_time.isoformat() if last_attempt else None)
+                (latest_submitted.end_time or latest_submitted.start_time).isoformat()
+                if latest_submitted
+                else (
+                    last_attempt.end_time.isoformat()
+                    if last_attempt and last_attempt.end_time
+                    else (last_attempt.start_time.isoformat() if last_attempt else None)
+                )
             ),
+            "lastScore": round(float(latest_report.total_score), 2) if latest_report and latest_report.total_score is not None else None,
+            "lastAccuracy": round(float(latest_report.accuracy), 1) if latest_report and latest_report.accuracy is not None else None,
+            "bestScore": best_score,
+            "correctCount": int(latest_report.correct_count) if latest_report and latest_report.correct_count is not None else None,
+            "incorrectCount": int(latest_report.incorrect_count) if latest_report and latest_report.incorrect_count is not None else None,
+            "unattemptedCount": int(latest_report.unattempted_count) if latest_report and latest_report.unattempted_count is not None else None,
         })
     return StandardResponse(success=True, message="Tests retrieved successfully", data=result)
 
@@ -183,6 +252,7 @@ def get_test(
         "totalQuestions": total_questions,
         "canStart": total_questions > 0,
         "medium": getattr(test, "medium", "EN"),
+        "userPreferredMedium": _user_preferred_medium(current_user),
         "testType": str(raw_type).upper(),
         "subjects": [s[0] for s in subjects],
     }

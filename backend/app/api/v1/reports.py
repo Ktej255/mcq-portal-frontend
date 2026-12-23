@@ -15,6 +15,7 @@ from app.models.domain import (
     Question,
     Report,
     Test,
+    Topic,
     User,
     WorkflowStatusEnum,
 )
@@ -86,6 +87,185 @@ def get_evolution_profile(db: Session = Depends(get_db), current_user: User = De
 def get_report_recommendations(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
     recommendations = recommendation_service.get_personalized_recommendations(db, current_user.id)
     return StandardResponse(success=True, message="Recommendations retrieved", data=recommendations)
+
+
+@router.get("/mistake-bank")
+def get_unified_mistake_bank(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Any:
+    """Single source of truth for ALL mistakes & lucky guesses across every submitted paper.
+
+    Reads directly from live attempt_answers (zero drift from revision_queues).
+    """
+    auto_close_expired_attempts(db, user_id=current_user.id)
+    pref_medium = (getattr(current_user, "preferred_medium", None) or "EN").strip().upper()
+
+    submitted = (
+        db.query(Attempt)
+        .options(joinedload(Attempt.test))
+        .filter(
+            Attempt.user_id == current_user.id,
+            Attempt.is_deleted.is_(False),
+            Attempt.status == AttemptStatusEnum.SUBMITTED,
+        )
+        .order_by(Attempt.start_time.asc(), Attempt.id.asc())
+        .all()
+    )
+    if not submitted:
+        return StandardResponse(
+            success=True,
+            message="No submitted attempts yet",
+            data={
+                "preferredMedium": "HI" if pref_medium == "HI" else "EN",
+                "summary": {
+                    "unresolvedWrongCount": 0,
+                    "resolvedCount": 0,
+                    "sureShotMistakes": 0,
+                    "luckyGuessesCount": 0,
+                    "subjects": [],
+                    "tests": [],
+                },
+                "wrongItems": [],
+                "resolvedItems": [],
+                "luckyGuessItems": [],
+            },
+        )
+
+    att_ids = [a.id for a in submitted]
+    att_map = {a.id: a for a in submitted}
+
+    answers = (
+        db.query(AttemptAnswer)
+        .filter(
+            AttemptAnswer.attempt_id.in_(att_ids),
+            AttemptAnswer.is_skipped.is_(False),
+            AttemptAnswer.selected_option.isnot(None),
+        )
+        .order_by(AttemptAnswer.id.asc())
+        .all()
+    )
+    q_ids = sorted({a.question_id for a in answers if a.question_id is not None})
+    q_map: Dict[int, Question] = {}
+    if q_ids:
+        for q in (
+            db.query(Question)
+            .options(joinedload(Question.topic).joinedload(Topic.subject), joinedload(Question.test))
+            .filter(Question.id.in_(q_ids), Question.is_deleted.is_(False))
+            .all()
+        ):
+            q_map[q.id] = q
+
+    # Track full attempt history per question_id
+    history_by_q: Dict[int, List[AttemptAnswer]] = defaultdict(list)
+    for ans in answers:
+        if ans.question_id in q_map:
+            history_by_q[ans.question_id].append(ans)
+
+    wrong_items: List[Dict[str, Any]] = []
+    resolved_items: List[Dict[str, Any]] = []
+    lucky_items: List[Dict[str, Any]] = []
+    subjects_set: set[str] = set()
+    tests_map: Dict[int, str] = {}
+    sure_shot_mistakes = 0
+
+    for qid, hist in history_by_q.items():
+        q = q_map[qid]
+        hist_sorted = sorted(
+            hist,
+            key=lambda a: (
+                att_map[a.attempt_id].start_time.replace(tzinfo=timezone.utc)
+                if att_map[a.attempt_id].start_time and att_map[a.attempt_id].start_time.tzinfo is None
+                else att_map[a.attempt_id].start_time,
+                a.attempt_id,
+            ),
+        )
+        wrong_tries = [a for a in hist_sorted if a.is_correct is False]
+        latest = hist_sorted[-1]
+        latest_att = att_map[latest.attempt_id]
+        latest_dt = latest_att.end_time or latest_att.start_time
+        if latest_dt and latest_dt.tzinfo is None:
+            latest_dt = latest_dt.replace(tzinfo=timezone.utc)
+
+        subj_name = q.topic.subject.name if q.topic and q.topic.subject else "General"
+        topic_name = q.topic.name if q.topic else "General"
+        test_obj = q.test or latest_att.test
+        test_title = test_obj.title if test_obj else f"Test #{q.test_id}"
+
+        sel_opt = (latest.selected_option or "").strip().upper()
+        conf_val = latest.confidence_level.value if latest.confidence_level else None
+        diag = q.diagnostic_json if isinstance(q.diagnostic_json, dict) else {}
+        sel_diag = (diag.get("options") or {}).get(sel_opt.lower()) if sel_opt else None
+        err_tags = list((sel_diag or {}).get("error_tags") or [])
+
+        item = {
+            "questionId": q.id,
+            "questionNumber": q.question_number,
+            "testId": q.test_id,
+            "testTitle": test_title,
+            "subject": subj_name,
+            "topic": topic_name,
+            "difficulty": (q.difficulty or "MEDIUM").upper(),
+            "textEn": q.text_en,
+            "textHi": q.text_hi,
+            "optionsEn": q.options_en,
+            "optionsHi": q.options_hi,
+            "correctOption": (q.correct_option or "").strip().upper(),
+            "selectedOption": sel_opt,
+            "confidenceLevel": conf_val,
+            "timeTakenSeconds": int(latest.time_taken_seconds or 0),
+            "explanationEn": q.explanation_en,
+            "explanationHi": q.explanation_hi,
+            "selectedOptionDiagnosisEn": (sel_diag or {}).get("reason") or (sel_diag or {}).get("diagnosis_en"),
+            "selectedOptionDiagnosisHi": (sel_diag or {}).get("diagnosis_hi"),
+            "fix": (sel_diag or {}).get("fix"),
+            "errorTags": err_tags,
+            "timesMissed": len(wrong_tries),
+            "latestAttemptId": str(latest.attempt_id),
+            "latestDate": latest_dt.isoformat() if latest_dt else "",
+        }
+
+        if wrong_tries:
+            subjects_set.add(subj_name)
+            tests_map[q.test_id] = test_title
+            if latest.is_correct is False:
+                if conf_val in ("HUNDRED_PERCENT", "FAIRLY_SURE"):
+                    sure_shot_mistakes += 1
+                wrong_items.append(item)
+            else:
+                resolved_items.append(item)
+        elif latest.is_correct is True and conf_val in ("FIFTY_FIFTY", "BLIND_GUESS"):
+            subjects_set.add(subj_name)
+            tests_map[q.test_id] = test_title
+            lucky_items.append(item)
+
+    # Sort sure-shot mistakes first, then most missed, then newest
+    def wrong_sort_key(x):
+        is_sure = 0 if x["confidenceLevel"] in ("HUNDRED_PERCENT", "FAIRLY_SURE") else 1
+        return (is_sure, -x["timesMissed"], x["testId"], x["questionNumber"] or 0)
+
+    wrong_items.sort(key=wrong_sort_key)
+    resolved_items.sort(key=lambda x: (x["testId"], x["questionNumber"] or 0))
+    lucky_items.sort(key=lambda x: (x["testId"], x["questionNumber"] or 0))
+
+    return StandardResponse(
+        success=True,
+        message="Mistake bank retrieved",
+        data={
+            "preferredMedium": "HI" if pref_medium == "HI" else "EN",
+            "summary": {
+                "unresolvedWrongCount": len(wrong_items),
+                "resolvedCount": len(resolved_items),
+                "sureShotMistakes": sure_shot_mistakes,
+                "luckyGuessesCount": len(lucky_items),
+                "subjects": sorted(subjects_set),
+                "tests": [{"id": tid, "title": ttl} for tid, ttl in sorted(tests_map.items())],
+            },
+            "wrongItems": wrong_items,
+            "resolvedItems": resolved_items,
+            "luckyGuessItems": lucky_items,
+        },
+    )
 
 
 @router.get("/patterns")
