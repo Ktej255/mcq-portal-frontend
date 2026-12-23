@@ -36,6 +36,8 @@ class User(Base):
     full_name = Column(String, nullable=True)
     profile_picture = Column(String, nullable=True)
     role = Column(Enum(RoleEnum), default=RoleEnum.STUDENT, nullable=False)
+    preferred_medium = Column(String(8), default="EN", nullable=False)
+    optional_subject = Column(String(80), nullable=True)
     institution_id = Column(Integer, ForeignKey("institutions.id"), nullable=True)
     topic_mastery = Column(JSON, nullable=True)
     behavioral_profile = Column(JSON, nullable=True)
@@ -107,6 +109,7 @@ class Test(Base):
     correct_marks = Column(Float, default=1.0, nullable=False)
     negative_marking_value = Column(Float, default=0.33, nullable=False)
     medium = Column(String, default="EN", nullable=False)
+    test_type = Column(String(24), default="SATURDAY", nullable=False)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
