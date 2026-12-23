@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, CalendarDays, CheckCircle2, Clock, RefreshCw, Target } from "lucide-react";
 import { ProtectedRoute } from "@/components/shared/ProtectedRoute";
+import { MultiPaperPatternPanel } from "@/components/upsc/MultiPaperPatternPanel";
 import { dashboardService, type HistoryItem } from "@/services/api/dashboardService";
 import { Button } from "@/components/ui/button";
 
@@ -45,9 +46,9 @@ function HistoryContent() {
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#dcd5c7] pb-4">
         <div>
           <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#1d9e75]">UPSC 2027 Prelims</p>
-          <h1 className="mt-1 text-2xl font-black tracking-tight text-[#13251d]">My Previous Results</h1>
+          <h1 className="mt-1 text-2xl font-black tracking-tight text-[#13251d]">My Results &amp; Mistake Patterns</h1>
           <p className="mt-1 text-sm text-[#5d675f]">
-            Every submitted attempt is saved here. Open any result to inspect topic coverage, confidence accuracy, and question-level error tags.
+            Compare your last 5, 10, or 20 papers to spot recurring mistakes and improvement trends, or open any saved paper for its full question-by-question report.
           </p>
         </div>
         <Link href="/simulation/lobby">
@@ -57,6 +58,10 @@ function HistoryContent() {
           </Button>
         </Link>
       </div>
+
+      <MultiPaperPatternPanel />
+
+      <h2 className="text-lg font-black text-[#13251d] pt-2">All Saved Attempts</h2>
 
       {loading && (
         <div className="rounded-lg border border-[#dcd5c7] bg-[#fffdf8] p-8 text-center text-sm font-medium text-[#5d675f]">
@@ -77,7 +82,7 @@ function HistoryContent() {
       {!loading && !error && items.length === 0 && (
         <div className="rounded-lg border border-[#dcd5c7] bg-[#fffdf8] p-8 text-center space-y-3">
           <p className="text-base font-bold text-[#13251d]">No saved attempts yet</p>
-          <p className="text-sm text-[#5d675f]">Start your assigned Week 1 Prelims test to generate your first diagnostic report.</p>
+          <p className="text-sm text-[#5d675f]">Start your assigned MCQ tests to generate your first diagnostic report.</p>
           <Link href="/simulation/lobby" className="inline-block">
             <Button className="mt-2 bg-[#1a3a2a] text-white hover:bg-[#13251d]">Go to Assigned MCQs</Button>
           </Link>

@@ -79,19 +79,94 @@ export interface ReportReadinessOptions {
 
 export const isReportReadyForStudent = (report: PerformanceReport): boolean => {
   const processingStatus = report.processingStatus ?? report.processing_status;
-  const reliability = Number(report.reliability_score);
-
+  if (processingStatus === 'FAILED' || report.truth_status === 'FAILED') {
+    return false;
+  }
+  const hasCounts =
+    (Number(report.correctCount) || 0) +
+      (Number(report.incorrectCount) || 0) +
+      (Number(report.unattemptedCount) || 0) >
+    0;
   return (
-    processingStatus === 'COMPLETED' &&
-    report.truth_status === 'VERIFIED' &&
-    Number.isFinite(reliability) &&
-    reliability > 0 &&
-    !!report.behavioral_analysis &&
-    !!report.telemetry_summary
+    processingStatus === 'COMPLETED' ||
+    (hasCounts && Number.isFinite(Number(report.totalScore)) && Boolean(report.generatedAt))
   );
 };
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+export interface MultiPaperPatternsReport {
+  paperCount: number;
+  totalSubmittedCount: number;
+  limit: number;
+  overallAvgScore: number | null;
+  overallAvgAccuracy: number | null;
+  scoreTrend: {
+    paperNumber: number;
+    attemptId: string;
+    testTitle: string;
+    date: string;
+    score: number;
+    maxScore: number;
+    accuracy: number;
+    conceptErrors: number;
+    factErrors: number;
+    techniqueErrors: number;
+    sureShotWrong: number;
+    topMistakeTag: string | null;
+  }[];
+  conceptVsFactOverall: {
+    conceptCount: number;
+    factCount: number;
+    techniqueCount: number;
+    conceptPct: number;
+    factPct: number;
+    techniquePct: number;
+  };
+  conceptVsFactShift: {
+    earlyPapersCount: number;
+    recentPapersCount: number;
+    early: { conceptPct: number; factPct: number; techniquePct: number };
+    recent: { conceptPct: number; factPct: number; techniquePct: number };
+  } | null;
+  recurringMistakes: {
+    tag: string;
+    category: string;
+    totalCount: number;
+    papersAffected: number[];
+    earlyPerPaper: number;
+    recentPerPaper: number;
+  }[];
+  overcomeMistakes: {
+    tag: string;
+    category: string;
+    totalCount: number;
+    papersAffected: number[];
+    earlyPerPaper: number;
+    recentPerPaper: number;
+    status: string;
+  }[];
+  topicImprovements?: {
+    topic: string;
+    earlyAccuracy: number;
+    recentAccuracy: number;
+  }[];
+  persistentWeaknesses: {
+    tag: string;
+    category: string;
+    totalCount: number;
+    papersAffected: number[];
+    earlyPerPaper: number;
+    recentPerPaper: number;
+    status: string;
+  }[];
+  confidenceTrend: {
+    earlySureShotWrongPct: number | null;
+    recentSureShotWrongPct: number | null;
+    byLevel: { level: string; count: number; accuracy: number }[];
+  } | null;
+  boundaryNote: string;
+}
 
 export interface HistoryItem {
   attemptId: string;
@@ -238,6 +313,11 @@ export const dashboardService = {
     };
   },
 
+  getPatterns: async (limit = 10): Promise<MultiPaperPatternsReport> => {
+    const response = await apiClient.get('reports/patterns', { params: { limit } });
+    return (response.data?.data ?? response.data) as MultiPaperPatternsReport;
+  },
+
   getReportReview: async (attemptId: string): Promise<Record<string, unknown>[]> => {
     const response = await apiClient.get(`reports/${attemptId}/review`);
     const payload = response.data?.data ?? response.data;
@@ -255,7 +335,7 @@ export const dashboardService = {
       options.onStatus?.(report, elapsedMs);
 
       const processingStatus = report.processingStatus ?? report.processing_status;
-      if (processingStatus === 'FAILED' || report.truth_status === 'FAILED') {
+      if (processingStatus === 'FAILED') {
         throw new Error(`Report integrity processing failed for attempt ${attemptId}.`);
       }
 

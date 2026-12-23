@@ -22,6 +22,8 @@ export interface JourneyTopicItem {
   dominantGap: string | null;
   studentMarkedStudied: boolean;
   inWeeklyPlan?: boolean;
+  isCustom?: boolean;
+  isDynamic?: boolean;
   weekNumbers: number[];
   lastTestedAt: string | null;
 }
@@ -78,6 +80,27 @@ export interface JourneyWeakArea {
   isCarryForward: boolean;
 }
 
+export interface JourneyPaceInfo {
+  status: "AHEAD" | "ON_TRACK" | "BEHIND" | "UPCOMING" | "NO_PLAN" | string;
+  label: string;
+  studyDayOfFive: number;
+  expectedByToday: number;
+  completedCount: number;
+  delta: number;
+}
+
+export interface JourneySuggestedTopic {
+  syllabusTopicId: number;
+  subjectSlug: string;
+  subjectTitleEn: string;
+  subjectTitleHi: string;
+  unitTitleEn: string;
+  unitTitleHi: string;
+  titleEn: string;
+  titleHi: string;
+  reason: string;
+}
+
 export interface JourneyWeekTopicItem {
   planTopicId: number;
   syllabusTopicId: number;
@@ -106,6 +129,7 @@ export interface JourneyWeekCard {
   linkedTestTitle: string | null;
   linkedTestMedium: string | null;
   plannedTopics: JourneyWeekTopicItem[];
+  pace?: JourneyPaceInfo;
   weekSummary: {
     totalPlanned: number;
     strongCount: number;
@@ -135,6 +159,8 @@ export interface StudentJourneyResponse {
     userId: number;
     fullName: string;
     email: string;
+    preferredMedium?: string;
+    optionalSubject?: string | null;
   };
   overall: {
     totalTopics: number;
@@ -159,68 +185,8 @@ export interface StudentJourneyResponse {
   };
   subjects: JourneySubjectSummary[];
   weakAreas: JourneyWeakArea[];
+  suggestedNextTopics?: JourneySuggestedTopic[];
   weeks: JourneyWeekCard[];
-}
-
-export interface AdminJourneyMetaResponse {
-  subjects: {
-    subjectSlug: string;
-    titleEn: string;
-    titleHi: string;
-    paperTag?: string;
-    officialNote?: string | null;
-    topics: {
-      id: number;
-      topicSlug: string;
-      unitTitleEn?: string;
-      unitTitleHi?: string;
-      titleEn: string;
-      titleHi: string;
-    }[];
-  }[];
-  students: {
-    userId: number | null;
-    email: string;
-    fullName: string;
-    mediums: string[];
-  }[];
-  tests: {
-    id: number;
-    title: string;
-    medium: string;
-  }[];
-}
-
-export interface AdminWeeklyPlanRow {
-  id: number;
-  studentEmail: string;
-  studentName: string;
-  weekNumber: number;
-  weekStartDate: string | null;
-  weekEndDate: string | null;
-  linkedTestId: number | null;
-  linkedTestTitle: string | null;
-  linkedTestMedium: string | null;
-  mentorNote: string | null;
-  topics: {
-    syllabusTopicId: number;
-    subjectTitleEn: string;
-    titleEn: string;
-    titleHi: string;
-    isCarryForward: boolean;
-    studentMarkedStudied: boolean;
-  }[];
-}
-
-export interface UpsertWeeklyPlanPayload {
-  studentEmails: string[];
-  weekNumber: number;
-  weekStartDate: string;
-  weekEndDate?: string;
-  linkedTestId?: number | null;
-  mentorNote?: string;
-  syllabusTopicIds: number[];
-  carryForwardTopicIds?: number[];
 }
 
 export const journeyService = {
@@ -229,13 +195,26 @@ export const journeyService = {
     return (res.data?.data ?? res.data) as StudentJourneyResponse;
   },
 
+  addCustomTopic: async (payload: {
+    subjectSlug: string;
+    unitTitle?: string;
+    title: string;
+  }): Promise<{ syllabusTopicId: number; titleEn: string }> => {
+    const res = await apiClient.post("journey/custom-topics", payload);
+    return (res.data?.data ?? res.data) as { syllabusTopicId: number; titleEn: string };
+  },
+
   saveMyPlan: async (payload: {
     weekNumber: number;
     weekStartDate?: string;
     syllabusTopicIds: number[];
-  }): Promise<{ planId: number; topicCount: number }> => {
+  }): Promise<{ planId: number; addedCount: number; totalCount: number }> => {
     const res = await apiClient.post("journey/my-plan", payload);
-    return (res.data?.data ?? res.data) as { planId: number; topicCount: number };
+    return (res.data?.data ?? res.data) as {
+      planId: number;
+      addedCount: number;
+      totalCount: number;
+    };
   },
 
   toggleTopicStudied: async (
@@ -246,24 +225,5 @@ export const journeyService = {
       planTopicId: number;
       studentMarkedStudied: boolean;
     };
-  },
-
-  getAdminMeta: async (): Promise<AdminJourneyMetaResponse> => {
-    const res = await apiClient.get("admin/journey/meta");
-    return (res.data?.data ?? res.data) as AdminJourneyMetaResponse;
-  },
-
-  listAdminPlans: async (): Promise<AdminWeeklyPlanRow[]> => {
-    const res = await apiClient.get("admin/journey/plans");
-    return (res.data?.data ?? res.data) as AdminWeeklyPlanRow[];
-  },
-
-  upsertAdminPlans: async (payload: UpsertWeeklyPlanPayload): Promise<{ planIds: number[]; topicCount: number }> => {
-    const res = await apiClient.post("admin/journey/plans", payload);
-    return (res.data?.data ?? res.data) as { planIds: number[]; topicCount: number };
-  },
-
-  deleteAdminPlan: async (planId: number): Promise<void> => {
-    await apiClient.delete(`admin/journey/plans/${planId}`);
   },
 };
