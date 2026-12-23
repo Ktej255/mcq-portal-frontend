@@ -74,7 +74,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from app.api.v1 import auth, admin_legacy, admin_monitor, admin_completion, journey, tests, reports, dashboard, revision, attempts, simulation, mains_upload
+from app.api.v1 import (
+    auth,
+    admin_legacy,
+    admin_monitor,
+    admin_completion,
+    admin_generator,
+    journey,
+    tests,
+    reports,
+    dashboard,
+    revision,
+    attempts,
+    simulation,
+    mains_upload,
+)
 from app.api.v1 import optional
 from app.api.v1 import gs_lms
 from app.api.v1.gs_lms import access_admin as gs_lms_access_admin
@@ -91,6 +105,7 @@ app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(admin_legacy.router, prefix="/api/v1/admin", tags=["admin"])
 app.include_router(admin_monitor.router, prefix="/api/v1/admin", tags=["admin-monitor"])
 app.include_router(admin_completion.router, prefix="/api/v1/admin", tags=["admin-completion"])
+app.include_router(admin_generator.router, prefix="/api/v1/admin/generator", tags=["admin-generator"])
 app.include_router(journey.router, prefix="/api/v1/journey", tags=["journey"])
 app.include_router(journey.admin_router, prefix="/api/v1/admin/journey", tags=["admin-journey"])
 app.include_router(tests.router, prefix="/api/v1/tests", tags=["tests"], dependencies=[Depends(require_access())])

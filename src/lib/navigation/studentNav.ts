@@ -24,6 +24,7 @@ import {
   Newspaper,
   Route,
   Search,
+  Sparkles,
   UploadCloud,
   UserCheck,
   type LucideIcon,
@@ -192,6 +193,7 @@ export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
 export const adminNavItems: StudentNavItem[] = [
   { name: "Student Monitor", href: "/admin/students", icon: Eye },
   { name: "Completion Matrix", href: "/admin/completion", icon: CheckSquare },
+  { name: "Paper Generator", href: "/admin/generator", icon: Sparkles },
   { name: "Weekly Plans", href: "/admin/weekly-plans", icon: CalendarPlus },
   { name: "Admin Console", href: "/admin/dashboard", icon: LayoutDashboard },
   { name: "Yearly Planner", href: "/upsc/yearly-planner", icon: FolderTree },
