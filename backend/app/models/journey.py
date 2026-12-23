@@ -37,6 +37,10 @@ class JourneySyllabusTopic(Base):
     subject_order = Column(Integer, nullable=False, default=0)
     sort_order = Column(Integer, nullable=False, default=0)
     is_active = Column(Boolean, nullable=False, default=True)
+    is_custom = Column(Boolean, nullable=False, default=False)
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    owner_scope = Column(String(40), nullable=False, default="ALL")
+    is_dynamic = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
