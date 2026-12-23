@@ -15,10 +15,31 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
-import { ChevronLeft, ChevronRight, Bookmark, RotateCcw, Target, Cloud, CloudOff, AlertTriangle, CheckCircle2, Menu, RefreshCw } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Bookmark,
+  RotateCcw,
+  Target,
+  Cloud,
+  CloudOff,
+  AlertTriangle,
+  CheckCircle2,
+  Menu,
+  RefreshCw,
+  PanelRightClose,
+  PanelRightOpen,
+} from 'lucide-react';
 
 import { useExamIntegrity } from '@/lib/hooks/useExamIntegrity';
-import { examService, AttemptState, ExamQuestionResponseError, isAttemptClosedError, QuestionData, TestMetadata } from '@/services/api/examService';
+import {
+  examService,
+  AttemptState,
+  ExamQuestionResponseError,
+  isAttemptClosedError,
+  QuestionData,
+  TestMetadata,
+} from '@/services/api/examService';
 import { dashboardService, PerformanceReport } from '@/services/api/dashboardService';
 import { revisionService } from '@/services/api/revisionService';
 import { eventsService } from '@/services/api/eventsService';
@@ -28,6 +49,8 @@ import { cn } from '@/lib/utils';
 import { FeedbackModal } from '@/components/exam/FeedbackModal';
 import { ProtectedRoute } from '@/components/shared/ProtectedRoute';
 
+type MobileLangMode = 'EN' | 'HI' | 'BOTH';
+
 function ExamInterface() {
   const params = useParams();
   const searchParams = useSearchParams();
@@ -35,7 +58,8 @@ function ExamInterface() {
   const { testId } = params;
   const attemptId = searchParams.get('attemptId');
 
-  const { currentQuestionIndex, setCurrentQuestion, visitQuestion, answers, setAnswer, markForReview, clearResponse } = useExamStore();
+  const { currentQuestionIndex, setCurrentQuestion, visitQuestion, answers, setAnswer, markForReview, clearResponse } =
+    useExamStore();
   const { timeLeft } = useTimerStore();
 
   const attemptIdNum = attemptId ? parseInt(attemptId, 10) : null;
@@ -55,7 +79,17 @@ function ExamInterface() {
   const [error, setError] = useState<string | null>(null);
   const [showReview, setShowReview] = useState(false);
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
+  const [paletteCollapsed, setPaletteCollapsed] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+
+  // Mobile bilingual defaults: auto-set from student's saved preferred_medium (EN for Diksha/Kajal, HI for Riya)
+  const [paperDefaultLang, setPaperDefaultLang] = useState<'EN' | 'HI'>('EN');
+  // Per-question mobile override: resets back to paperDefaultLang on Next/Prev!
+  const [mobileLangOverride, setMobileLangOverride] = useState<MobileLangMode | null>(null);
+
+  useEffect(() => {
+    setMobileLangOverride(null);
+  }, [currentQuestionIndex]);
 
   useEffect(() => {
     if (!testId) return;
@@ -99,7 +133,7 @@ function ExamInterface() {
             },
           };
           const selectedMeta = drillMeta[drillMode] ?? drillMeta.recovery;
-          qData = await revisionService.getRapidDrill(drillMode) as unknown as QuestionData[];
+          qData = (await revisionService.getRapidDrill(drillMode)) as unknown as QuestionData[];
           tData = {
             id: 'revision',
             title: selectedMeta.title,
@@ -109,7 +143,7 @@ function ExamInterface() {
             correct_marks: 1.0,
             negative_marking_value: 0.33,
             is_active: true,
-            created_at: new Date().toISOString()
+            created_at: new Date().toISOString(),
           };
         } else {
           const [resQ, resT, resState] = await Promise.all([
@@ -135,11 +169,19 @@ function ExamInterface() {
           throw new ExamQuestionResponseError('EMPTY_QUESTION_BANK');
         }
 
+        const pref =
+          tData.userPreferredMedium === 'HI' ||
+          tData.medium === 'HI' ||
+          (tData.title || '').toLowerCase().includes('hindi')
+            ? 'HI'
+            : 'EN';
+        setPaperDefaultLang(pref);
+
         const store = useExamStore.getState();
-        const questionIds = qData.map(q => String(q.id));
+        const questionIds = qData.map((q) => String(q.id));
         const storeQuestionIds = Object.keys(store.answers);
         const isStale =
-          questionIds.some(id => !storeQuestionIds.includes(id)) ||
+          questionIds.some((id) => !storeQuestionIds.includes(id)) ||
           (testId === 'revision' && storeQuestionIds.length !== questionIds.length);
         const activeAttemptId = attemptId || null;
 
@@ -151,17 +193,19 @@ function ExamInterface() {
           if (typeof attemptState.attemptNumber === 'number') setAttemptNumber(attemptState.attemptNumber);
           const optionIdFor = (questionId: string, letter: string | null) => {
             if (!letter) return null;
-            const options = qData.find(q => q.id === questionId)?.options ?? [];
-            return options.find(option => {
-              try {
-                return normalizeOptionId(option.id) === letter;
-              } catch {
-                return false;
-              }
-            })?.id ?? null;
+            const options = qData.find((q) => q.id === questionId)?.options ?? [];
+            return (
+              options.find((option) => {
+                try {
+                  return normalizeOptionId(option.id) === letter;
+                } catch {
+                  return false;
+                }
+              })?.id ?? null
+            );
           };
           const restored = useExamStore.getState().hydrateFromServer(
-            attemptState.answers.map(answer => ({
+            attemptState.answers.map((answer) => ({
               questionId: answer.questionId,
               selectedOptionId: optionIdFor(answer.questionId, answer.selectedOption),
               confidence: answer.confidence,
@@ -192,8 +236,8 @@ function ExamInterface() {
         setTestMetadata(tData);
       } catch (err) {
         if (cancelled) return;
-        console.error("Failed to fetch exam data:", err);
-        setError(err instanceof ExamQuestionResponseError ? err.message : "Failed to load exam questions.");
+        console.error('Failed to fetch exam data:', err);
+        setError(err instanceof ExamQuestionResponseError ? err.message : 'Failed to load exam questions.');
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -213,19 +257,25 @@ function ExamInterface() {
 
   useEffect(() => {
     if (questions[currentQuestionIndex] && attemptId) {
-      eventsService.record({
-        event_type: 'QUESTION_VIEWED',
-        question_id: parseInt(questions[currentQuestionIndex].id, 10)
-      }, attemptId);
+      eventsService.record(
+        {
+          event_type: 'QUESTION_VIEWED',
+          question_id: parseInt(questions[currentQuestionIndex].id, 10),
+        },
+        attemptId
+      );
     }
   }, [currentQuestionIndex, questions, attemptId]);
 
   useEffect(() => {
     if (lastViolation && attemptId) {
-      eventsService.record({
-        event_type: lastViolation.includes('Fullscreen') ? 'FULLSCREEN_EXIT' : 'TAB_SWITCH',
-        payload: { violation: lastViolation }
-      }, attemptId);
+      eventsService.record(
+        {
+          event_type: lastViolation.includes('Fullscreen') ? 'FULLSCREEN_EXIT' : 'TAB_SWITCH',
+          payload: { violation: lastViolation },
+        },
+        attemptId
+      );
     }
   }, [lastViolation, attemptId]);
 
@@ -240,26 +290,29 @@ function ExamInterface() {
 
   const flushQuestionTime = useQuestionTimer(question?.id, Boolean(reportProcessingAttemptId));
 
-  if (loading) return (
-    <div className="flex flex-col h-screen items-center justify-center space-y-4">
-      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
-      <p className="text-muted-foreground animate-pulse">Initializing secure exam environment...</p>
-    </div>
-  );
+  if (loading)
+    return (
+      <div className="flex flex-col h-screen items-center justify-center space-y-4">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
+        <p className="text-muted-foreground animate-pulse">Initializing secure exam environment...</p>
+      </div>
+    );
 
-  if (error) return (
-    <div className="flex flex-col h-screen items-center justify-center text-center p-4">
-      <p className="text-red-500 mb-4">{error}</p>
-      <Button onClick={() => window.location.reload()}>Retry</Button>
-    </div>
-  );
+  if (error)
+    return (
+      <div className="flex flex-col h-screen items-center justify-center text-center p-4">
+        <p className="text-red-500 mb-4">{error}</p>
+        <Button onClick={() => window.location.reload()}>Retry</Button>
+      </div>
+    );
 
-  if (!question) return (
-    <div className="flex flex-col h-screen items-center justify-center text-center p-4">
-      <p className="text-red-500 mb-4">The selected exam question is unavailable.</p>
-      <Button onClick={() => window.location.reload()}>Retry</Button>
-    </div>
-  );
+  if (!question)
+    return (
+      <div className="flex flex-col h-screen items-center justify-center text-center p-4">
+        <p className="text-red-500 mb-4">The selected exam question is unavailable.</p>
+        <Button onClick={() => window.location.reload()}>Retry</Button>
+      </div>
+    );
 
   const handleNext = () => {
     if (currentQuestionIndex < questions.length - 1) {
@@ -278,19 +331,19 @@ function ExamInterface() {
     submitInFlight.current = true;
     try {
       if (testId === 'revision') {
-        const payload = questions.map(q => {
+        const payload = questions.map((q) => {
           const ans = answers[q.id];
           const sel = normalizeOptionId(ans?.selectedOptionId);
           const exp = normalizeOptionId(q.correct_option);
           const isCorrect = Boolean(sel && exp && sel === exp);
           return {
             question_id: parseInt(q.id, 10),
-            is_correct: isCorrect
+            is_correct: isCorrect,
           };
         });
 
         await revisionService.bulkComplete(payload);
-        toast.success("Recovery Drill Completed! Your mastery has been updated.");
+        toast.success('Recovery Drill Completed! Your mastery has been updated.');
         router.push('/revision');
         return;
       }
@@ -305,7 +358,7 @@ function ExamInterface() {
           await examService.saveAnswers(attemptId, Object.values(useExamStore.getState().answers));
         } catch (saveErr) {
           if (!isAttemptClosedError(saveErr)) throw saveErr;
-          toast.info("Time was already up, so the answers saved before the deadline were submitted.");
+          toast.info('Time was already up, so the answers saved before the deadline were submitted.');
         }
         await examService.submitTest(attemptId);
         setReportProcessingStatus('Preparing your report');
@@ -317,16 +370,16 @@ function ExamInterface() {
                 ? 'Telemetry verification and cognitive analysis running'
                 : 'Truth verification complete'
             );
-          }
+          },
         });
         clearSnapshot();
-        toast.success(timeUp ? "Time is up. Your test was submitted." : "Forensic report generated.");
+        toast.success(timeUp ? 'Time is up. Your test was submitted.' : 'Forensic report generated.');
         router.push(`/reports?attemptId=${attemptId}`);
       } else {
         router.push('/dashboard');
       }
     } catch (err: unknown) {
-      console.error("Submission failed:", err);
+      console.error('Submission failed:', err);
       if (attemptId) {
         try {
           const existing = await dashboardService.getReport(attemptId);
@@ -341,7 +394,7 @@ function ExamInterface() {
             (hasCounts && Boolean(existing.generatedAt))
           ) {
             clearSnapshot();
-            toast.success("Your report is ready.");
+            toast.success('Your report is ready.');
             router.push(`/reports?attemptId=${attemptId}`);
             return;
           }
@@ -349,8 +402,8 @@ function ExamInterface() {
           // Truly not generated yet — fall through to honest retry UI.
         }
       }
-      setReportProcessingError("Report generation did not complete. Please retry from this screen.");
-      toast.error("Failed to submit test. Please check your connection and try again.");
+      setReportProcessingError('Report generation did not complete. Please retry from this screen.');
+      toast.error('Failed to submit test. Please check your connection and try again.');
     } finally {
       submitInFlight.current = false;
     }
@@ -358,32 +411,42 @@ function ExamInterface() {
 
   const handleTimeUp = () => {
     if (testId !== 'revision') {
-      toast.warning("Time is up. Submitting your answers now.");
+      toast.warning('Time is up. Submitting your answers now.');
     }
     void handleSubmit({ timeUp: true });
   };
 
+  // FIX: Never silently default confidence to EDUCATED_GUESS! Keep null until student explicitly picks a tag.
   const handleOptionChange = (optionId: string) => {
-    const conf = currentAnswer?.confidence || 'EDUCATED_GUESS';
+    const conf = currentAnswer?.confidence ?? null;
     setAnswer(question.id, optionId, conf);
 
     if (attemptId) {
-      eventsService.record({
-        event_type: 'ANSWER_CHANGED',
-        question_id: parseInt(question.id, 10),
-        payload: { option_id: normalizeOptionId(optionId), old_id: normalizeOptionId(currentAnswer?.selectedOptionId) }
-      }, attemptId);
+      eventsService.record(
+        {
+          event_type: 'ANSWER_CHANGED',
+          question_id: parseInt(question.id, 10),
+          payload: {
+            option_id: normalizeOptionId(optionId),
+            old_id: normalizeOptionId(currentAnswer?.selectedOptionId),
+          },
+        },
+        attemptId
+      );
     }
   };
 
   const handleConfidenceSelect = (level: ConfidenceLevel) => {
     setAnswer(question.id, currentAnswer?.selectedOptionId || null, level);
     if (attemptId) {
-      eventsService.record({
-        event_type: 'CONFIDENCE_SELECTED',
-        question_id: parseInt(question.id, 10),
-        payload: { level: normalizeConfidence(level) }
-      }, attemptId);
+      eventsService.record(
+        {
+          event_type: 'CONFIDENCE_SELECTED',
+          question_id: parseInt(question.id, 10),
+          payload: { level: normalizeConfidence(level) },
+        },
+        attemptId
+      );
     }
   };
 
@@ -401,6 +464,14 @@ function ExamInterface() {
     );
   }
 
+  const isBilingual =
+    (testMetadata as (TestMetadata & { medium?: string }) | null)?.medium === 'BILINGUAL' ||
+    (Boolean(question.textEn?.trim()) && Boolean(question.textHi?.trim()));
+  const activeMobileLang: MobileLangMode = mobileLangOverride ?? paperDefaultLang;
+  const needsConfidenceTag = Boolean(currentAnswer?.selectedOptionId) && !currentAnswer?.confidence;
+  const letters = ['A', 'B', 'C', 'D'];
+  const hindiLetters = ['क', 'ख', 'ग', 'घ'];
+
   return (
     <div className="flex flex-col h-screen bg-background">
       <div className="sticky top-0 z-50 flex flex-col">
@@ -409,7 +480,7 @@ function ExamInterface() {
             <div className="flex items-center gap-3">
               <AlertTriangle className="w-5 h-5 animate-pulse" />
               <span className="font-semibold text-xs sm:text-sm">
-                Integrity Warning: {lastViolation || "Suspicious activity detected"}. ({warningsCount})
+                Integrity Warning: {lastViolation || 'Suspicious activity detected'}. ({warningsCount})
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -422,18 +493,16 @@ function ExamInterface() {
 
         <ExamHeader
           timerKey={timerKey}
-          testName={testMetadata?.title || "Exam in Progress"}
+          testName={testMetadata?.title || 'Exam in Progress'}
           totalQuestions={questions.length}
           onSubmit={() => setShowReview(true)}
           onTimeUp={handleTimeUp}
           onRequestFullscreen={requestFullscreen}
           showLanguageSwitcher={false}
           mediumLabel={
-            (testMetadata as (TestMetadata & { medium?: string }) | null)?.medium === 'BILINGUAL' ||
-            (Boolean(question.textEn) && Boolean(question.textHi))
-              ? 'Bilingual (हिन्दी | English)'
-              : (testMetadata as (TestMetadata & { medium?: string }) | null)?.medium === 'HI' ||
-                  (testMetadata?.title || '').toLowerCase().includes('hindi')
+            isBilingual
+              ? 'Bilingual (English | हिन्दी)'
+              : paperDefaultLang === 'HI'
                 ? 'Hindi Medium'
                 : 'English Medium'
           }
@@ -442,13 +511,14 @@ function ExamInterface() {
 
       <div className="flex flex-1 overflow-hidden">
         <div className="flex-1 flex flex-col min-w-0 bg-background relative">
-          <div className="xl:hidden fixed bottom-24 right-6 z-40">
+          {/* Mobile Palette FAB */}
+          <div className="xl:hidden fixed bottom-24 right-5 z-40">
             <Button
               size="icon"
               onClick={() => setMobilePaletteOpen(true)}
-              className="w-14 h-14 rounded-full shadow-2xl bg-primary text-primary-foreground border-4 border-white dark:border-zinc-900"
+              className="w-13 h-13 rounded-full shadow-xl bg-[#1a3a2a] text-white border-4 border-white"
             >
-              <Menu className="w-6 h-6" />
+              <Menu className="w-5 h-5" />
             </Button>
           </div>
 
@@ -463,11 +533,13 @@ function ExamInterface() {
               <aside className="absolute right-0 top-0 h-full w-[min(88vw,380px)] bg-background shadow-2xl border-l">
                 <div className="flex items-center justify-between border-b p-4">
                   <h2 className="text-lg font-bold">Question Navigator</h2>
-                  <Button variant="ghost" size="sm" onClick={() => setMobilePaletteOpen(false)}>Close</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setMobilePaletteOpen(false)}>
+                    Close
+                  </Button>
                 </div>
                 <div className="h-[calc(100%-65px)] overflow-y-auto p-3">
                   <QuestionPalette
-                    questionIds={questions.map(q => q.id)}
+                    questionIds={questions.map((q) => q.id)}
                     onQuestionSelect={(idx) => {
                       setCurrentQuestion(idx);
                       setMobilePaletteOpen(false);
@@ -478,30 +550,66 @@ function ExamInterface() {
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto bg-[#fcf9f2] p-3 sm:p-4 md:p-5">
+          <div className="flex-1 overflow-y-auto bg-[#fcf9f2] p-2.5 sm:p-4">
             <div className="w-full h-full flex flex-col rounded-2xl border border-[#e2ddd1] bg-white shadow-sm overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ece7dc] bg-[#faf8f3] px-4 sm:px-6 py-3 shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
+              {/* Meta Bar: Q#, Marks, Mobile 1-Tap [EN | हि | Both] Toggle, Sync Status, Collapse Palette */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ece7dc] bg-[#faf8f3] px-3 sm:px-5 py-2.5 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <Badge variant="secondary" className="h-7 px-2.5 text-xs font-bold bg-[#1a3a2a] text-white rounded-md shrink-0">
                     Q{currentQuestionIndex + 1} / {questions.length}
                   </Badge>
-                  <span className="text-sm font-semibold text-[#13251d] truncate">{question.subject}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span className="text-xs sm:text-sm font-semibold text-[#13251d] truncate hidden sm:inline">
+                    {question.subject}
+                  </span>
                   <Badge variant="outline" className="text-[11px] font-bold border-emerald-200 text-emerald-700 bg-emerald-50">
                     +{question.positiveMarks}
                   </Badge>
                   <Badge variant="outline" className="text-[11px] font-bold border-rose-200 text-rose-700 bg-rose-50">
                     −{question.negativeMarks}
                   </Badge>
-                  <Badge className={cn(
-                    "text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full",
-                    question.difficulty === 'Hard' ? 'bg-rose-600 text-white' :
-                    question.difficulty === 'Medium' ? 'bg-amber-600 text-white' :
-                    'bg-[#1d9e75] text-white'
-                  )}>
+                  <Badge
+                    className={cn(
+                      'text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full hidden sm:inline-flex',
+                      question.difficulty === 'Hard'
+                        ? 'bg-rose-600 text-white'
+                        : question.difficulty === 'Medium'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-[#1d9e75] text-white'
+                    )}
+                  >
                     {question.difficulty}
                   </Badge>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {/* Mobile 1-Tap Per-Question Language Toggle (hidden on lg+ where BOTH sit side-by-side) */}
+                  {isBilingual && (
+                    <div
+                      className="inline-flex lg:hidden rounded-lg border border-[#d8d1c2] bg-white p-0.5 text-[11px] font-black"
+                      role="group"
+                      aria-label="Switch language for this question"
+                    >
+                      {([
+                        ['EN', 'EN'],
+                        ['HI', 'हि'],
+                        ['BOTH', 'Both'],
+                      ] as [MobileLangMode, string][]).map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setMobileLangOverride(val)}
+                          className={`rounded-md px-2.5 py-1 transition-colors ${
+                            activeMobileLang === val
+                              ? 'bg-[#1a3a2a] text-white'
+                              : 'text-[#4f5952] hover:bg-[#f4f1ea]'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {saveError ? (
                     <span className="text-[11px] font-semibold text-rose-700 flex items-center gap-1 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
                       <CloudOff className="w-3 h-3" /> Pending Sync
@@ -511,202 +619,251 @@ function ExamInterface() {
                       <Cloud className="w-3 h-3 animate-pulse" /> Saving…
                     </span>
                   ) : (
-                    <span className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                    <span className="text-[11px] font-semibold text-emerald-700 hidden sm:flex items-center gap-1 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
                       <Cloud className="w-3 h-3" /> Saved
                     </span>
                   )}
+
+                  {/* Laptop Palette Collapse Toggle (more breathing room on 1280/1366 laptops!) */}
+                  <button
+                    type="button"
+                    onClick={() => setPaletteCollapsed((prev) => !prev)}
+                    className="hidden xl:inline-flex items-center gap-1 rounded-md border border-[#d6d0c2] bg-white px-2 py-1 text-[11px] font-bold text-[#1a3a2a] hover:bg-[#f4f1ea]"
+                  >
+                    {paletteCollapsed ? (
+                      <>
+                        <PanelRightOpen className="w-3.5 h-3.5" /> Palette
+                      </>
+                    ) : (
+                      <>
+                        <PanelRightClose className="w-3.5 h-3.5" /> Hide
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
 
-              {(() => {
-                const isBilingual =
-                  (testMetadata as (TestMetadata & { medium?: string }) | null)?.medium === 'BILINGUAL' ||
-                  (Boolean(question.textEn?.trim()) && Boolean(question.textHi?.trim()));
-                const letters = ['A', 'B', 'C', 'D'];
-                const hindiLetters = ['क', 'ख', 'ग', 'घ'];
-
-                if (isBilingual) {
-                  return (
-                    <div className="flex-1 flex flex-col min-h-0">
-                      <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#e2ddd1] min-h-0">
-                        <div className="p-4 sm:p-5 overflow-y-auto flex flex-col gap-3.5 bg-[#fffdf9]">
-                          <div className="flex items-center justify-between border-b border-[#ece7dc] pb-2 shrink-0">
-                            <span className="text-[11px] font-bold uppercase tracking-widest text-[#1a3a2a]">
-                              हिन्दी संस्करण
-                            </span>
-                            <span className="text-[10px] font-semibold text-[#5b665f]">
-                              Click either side to select
-                            </span>
-                          </div>
-                          <div className="font-sans text-[14.5px] md:text-[15px] font-medium leading-[1.65] text-[#13251d]">
-                            <BilingualText textHi={question.textHi || question.textEn} singleLanguage="HI" />
-                          </div>
-                          <RadioGroup
-                            value={currentAnswer?.selectedOptionId || ''}
-                            onValueChange={handleOptionChange}
-                            className="space-y-2 mt-1"
-                          >
-                            {question.options.map((opt, idx) => {
-                              const isSelected = currentAnswer?.selectedOptionId === opt.id;
-                              return (
-                                <Label
-                                  key={`hi-${opt.id}`}
-                                  htmlFor={`hi-${opt.id}`}
-                                  className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
-                                    isSelected
-                                      ? 'border-[#1a3a2a] bg-[#eef5f1]'
-                                      : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
-                                  }`}
-                                >
-                                  <RadioGroupItem value={opt.id} id={`hi-${opt.id}`} className="mt-1 shrink-0" />
-                                  <div className="flex items-start gap-2 flex-1 min-w-0 font-sans text-[13.5px] md:text-[14px] font-normal leading-[1.45] text-[#13251d]">
-                                    <span
-                                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-bold ${
-                                        isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'
-                                      }`}
-                                    >
-                                      {hindiLetters[idx] ?? letters[idx]}
-                                    </span>
-                                    <div className="flex-1 min-w-0">
-                                      <BilingualText textHi={opt.textHi || opt.textEn} singleLanguage="HI" />
-                                    </div>
-                                  </div>
-                                </Label>
-                              );
-                            })}
-                          </RadioGroup>
-                        </div>
-
-                        <div className="p-4 sm:p-5 overflow-y-auto flex flex-col gap-3.5 bg-white">
-                          <div className="flex items-center justify-between border-b border-[#ece7dc] pb-2 shrink-0">
-                            <span className="text-[11px] font-bold uppercase tracking-widest text-[#1a3a2a]">
-                              English Version
-                            </span>
-                            <span className="text-[10px] font-semibold text-[#5b665f]">
-                              Synced with Hindi
-                            </span>
-                          </div>
-                          <div className="font-sans text-[14.5px] md:text-[15px] font-medium leading-[1.65] text-[#13251d]">
-                            <BilingualText textEn={question.textEn || question.textHi} singleLanguage="EN" />
-                          </div>
-                          <RadioGroup
-                            value={currentAnswer?.selectedOptionId || ''}
-                            onValueChange={handleOptionChange}
-                            className="space-y-2 mt-1"
-                          >
-                            {question.options.map((opt, idx) => {
-                              const isSelected = currentAnswer?.selectedOptionId === opt.id;
-                              return (
-                                <Label
-                                  key={`en-${opt.id}`}
-                                  htmlFor={`en-${opt.id}`}
-                                  className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
-                                    isSelected
-                                      ? 'border-[#1a3a2a] bg-[#eef5f1]'
-                                      : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
-                                  }`}
-                                >
-                                  <RadioGroupItem value={opt.id} id={`en-${opt.id}`} className="mt-1 shrink-0" />
-                                  <div className="flex items-start gap-2 flex-1 min-w-0 font-sans text-[13.5px] md:text-[14px] font-normal leading-[1.45] text-[#13251d]">
-                                    <span
-                                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-bold ${
-                                        isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'
-                                      }`}
-                                    >
-                                      {letters[idx]}
-                                    </span>
-                                    <div className="flex-1 min-w-0">
-                                      <BilingualText textEn={opt.textEn || opt.textHi} singleLanguage="EN" />
-                                    </div>
-                                  </div>
-                                </Label>
-                              );
-                            })}
-                          </RadioGroup>
-                        </div>
+              {isBilingual ? (
+                <div className="flex-1 flex flex-col min-h-0">
+                  {/* Laptop: English LEFT | Hindi RIGHT (both visible side-by-side)
+                      Mobile: Single default language (EN or HI) with 1-tap [EN | हि | Both] toggle! */}
+                  <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#e2ddd1] min-h-0">
+                    {/* English Column (LEFT on laptop; shown on mobile when EN or BOTH) */}
+                    <div
+                      className={cn(
+                        'p-4 sm:p-5 overflow-y-auto flex-col gap-3 bg-white',
+                        activeMobileLang === 'HI' ? 'hidden lg:flex' : 'flex'
+                      )}
+                    >
+                      <div className="flex items-center justify-between border-b border-[#ece7dc] pb-2 shrink-0">
+                        <span className="text-[11px] font-bold uppercase tracking-widest text-[#1a3a2a]">
+                          English Version
+                        </span>
+                        <span className="text-[10px] font-semibold text-[#5b665f] hidden lg:inline">
+                          Synced with Hindi
+                        </span>
                       </div>
-
-                      <div className="border-t border-[#e2ddd1] bg-[#f8f6f1] px-4 sm:px-5 py-2.5 shrink-0">
-                        {currentAnswer?.selectedOptionId ? (
-                          <ConfidenceSelector
-                            selected={currentAnswer.confidence}
-                            onSelect={handleConfidenceSelect}
-                          />
-                        ) : (
-                          <p className="text-xs font-medium text-[#5b665f]">
-                            Select an option on either the Hindi or English side to tag your confidence (<strong className="text-[#13251d]">Sure Shot</strong>, <strong className="text-[#13251d]">50/50</strong>, <strong className="text-[#13251d]">Only 1 Option Known</strong>, or <strong className="text-[#13251d]">Blind Guess</strong>).
-                          </p>
-                        )}
+                      <div className="font-sans text-[14.5px] md:text-[15px] font-medium leading-[1.65] text-[#13251d]">
+                        <BilingualText textEn={question.textEn || question.textHi} singleLanguage="EN" />
                       </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#ece7dc] min-h-0">
-                    <div className="lg:col-span-6 p-4 sm:p-6 overflow-y-auto">
-                      <div className="font-sans text-[15px] md:text-[16px] font-medium leading-[1.68] text-[#13251d]">
-                        <BilingualText
-                          textEn={question.textEn}
-                          textHi={question.textHi}
-                          hybridContainerClassName="space-y-4"
-                          className="block"
-                        />
-                      </div>
-                    </div>
-                    <div className="lg:col-span-6 p-4 sm:p-5 flex flex-col justify-between gap-4 overflow-y-auto bg-[#fdfcf9]">
                       <RadioGroup
                         value={currentAnswer?.selectedOptionId || ''}
                         onValueChange={handleOptionChange}
-                        className="space-y-2.5"
+                        className="space-y-2 mt-1"
                       >
                         {question.options.map((opt, idx) => {
                           const isSelected = currentAnswer?.selectedOptionId === opt.id;
                           return (
                             <Label
-                              key={opt.id}
-                              htmlFor={opt.id}
-                              className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                              key={`en-${opt.id}`}
+                              htmlFor={`en-${opt.id}`}
+                              className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                                 isSelected
                                   ? 'border-[#1a3a2a] bg-[#eef5f1]'
                                   : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
                               }`}
                             >
-                              <RadioGroupItem value={opt.id} id={opt.id} className="mt-1 shrink-0" />
-                              <div className="flex items-start gap-2.5 flex-1 min-w-0 font-sans text-[14px] md:text-[15px] font-normal leading-[1.5] text-[#13251d]">
-                                <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-bold ${isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'}`}>{letters[idx]}</span>
+                              <RadioGroupItem value={opt.id} id={`en-${opt.id}`} className="mt-1 shrink-0" />
+                              <div className="flex items-start gap-2 flex-1 min-w-0 font-sans text-[13.5px] md:text-[14px] font-normal leading-[1.45] text-[#13251d]">
+                                <span
+                                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-bold ${
+                                    isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'
+                                  }`}
+                                >
+                                  {letters[idx]}
+                                </span>
                                 <div className="flex-1 min-w-0">
-                                  <BilingualText
-                                    textEn={opt.textEn}
-                                    textHi={opt.textHi}
-                                    className="font-normal"
-                                  />
+                                  <BilingualText textEn={opt.textEn || opt.textHi} singleLanguage="EN" />
                                 </div>
                               </div>
                             </Label>
                           );
                         })}
                       </RadioGroup>
-                      <div className="rounded-xl border border-[#e2ddd1] bg-[#f8f6f1] p-3.5 shrink-0">
-                        {currentAnswer?.selectedOptionId ? (
+                    </div>
+
+                    {/* Hindi Column (RIGHT on laptop; shown on mobile when HI or BOTH) */}
+                    <div
+                      className={cn(
+                        'p-4 sm:p-5 overflow-y-auto flex-col gap-3 bg-[#fffdf9]',
+                        activeMobileLang === 'EN' ? 'hidden lg:flex' : 'flex'
+                      )}
+                    >
+                      <div className="flex items-center justify-between border-b border-[#ece7dc] pb-2 shrink-0">
+                        <span className="text-[11px] font-bold uppercase tracking-widest text-[#1a3a2a]">
+                          हिन्दी संस्करण
+                        </span>
+                        <span className="text-[10px] font-semibold text-[#5b665f] hidden lg:inline">
+                          Synced with English
+                        </span>
+                      </div>
+                      <div className="font-sans text-[14.5px] md:text-[15px] font-medium leading-[1.65] text-[#13251d]">
+                        <BilingualText textHi={question.textHi || question.textEn} singleLanguage="HI" />
+                      </div>
+                      <RadioGroup
+                        value={currentAnswer?.selectedOptionId || ''}
+                        onValueChange={handleOptionChange}
+                        className="space-y-2 mt-1"
+                      >
+                        {question.options.map((opt, idx) => {
+                          const isSelected = currentAnswer?.selectedOptionId === opt.id;
+                          return (
+                            <Label
+                              key={`hi-${opt.id}`}
+                              htmlFor={`hi-${opt.id}`}
+                              className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'border-[#1a3a2a] bg-[#eef5f1]'
+                                  : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
+                              }`}
+                            >
+                              <RadioGroupItem value={opt.id} id={`hi-${opt.id}`} className="mt-1 shrink-0" />
+                              <div className="flex items-start gap-2 flex-1 min-w-0 font-sans text-[13.5px] md:text-[14px] font-normal leading-[1.45] text-[#13251d]">
+                                <span
+                                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-bold ${
+                                    isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'
+                                  }`}
+                                >
+                                  {hindiLetters[idx] ?? letters[idx]}
+                                </span>
+                                <div className="flex-1 min-w-0">
+                                  <BilingualText textHi={opt.textHi || opt.textEn} singleLanguage="HI" />
+                                </div>
+                              </div>
+                            </Label>
+                          );
+                        })}
+                      </RadioGroup>
+                    </div>
+                  </div>
+
+                  {/* Pinned Confidence Bar — honest amber prompt if option selected without tagging confidence */}
+                  <div
+                    className={cn(
+                      'border-t px-4 sm:px-5 py-2.5 shrink-0 transition-colors',
+                      needsConfidenceTag
+                        ? 'border-amber-300 bg-amber-50'
+                        : 'border-[#e2ddd1] bg-[#f8f6f1]'
+                    )}
+                  >
+                    {currentAnswer?.selectedOptionId ? (
+                      <div className="space-y-1">
+                        {needsConfidenceTag && (
+                          <p className="text-[11px] font-bold text-amber-900">
+                            Please tag how sure you are about this answer (optional, improves your report accuracy):
+                          </p>
+                        )}
+                        <ConfidenceSelector
+                          selected={currentAnswer.confidence}
+                          onSelect={handleConfidenceSelect}
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs font-medium text-[#5b665f]">
+                        Select an option to tag your confidence (<strong className="text-[#13251d]">Sure Shot</strong>, <strong className="text-[#13251d]">50/50</strong>, <strong className="text-[#13251d]">Only 1 Option Known</strong>, or <strong className="text-[#13251d]">Blind Guess</strong>).
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#ece7dc] min-h-0">
+                  <div className="lg:col-span-6 p-4 sm:p-6 overflow-y-auto">
+                    <div className="font-sans text-[15px] md:text-[16px] font-medium leading-[1.68] text-[#13251d]">
+                      <BilingualText
+                        textEn={question.textEn}
+                        textHi={question.textHi}
+                        hybridContainerClassName="space-y-4"
+                        className="block"
+                      />
+                    </div>
+                  </div>
+                  <div className="lg:col-span-6 p-4 sm:p-5 flex flex-col justify-between gap-4 overflow-y-auto bg-[#fdfcf9]">
+                    <RadioGroup
+                      value={currentAnswer?.selectedOptionId || ''}
+                      onValueChange={handleOptionChange}
+                      className="space-y-2.5"
+                    >
+                      {question.options.map((opt, idx) => {
+                        const isSelected = currentAnswer?.selectedOptionId === opt.id;
+                        return (
+                          <Label
+                            key={opt.id}
+                            htmlFor={opt.id}
+                            className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'border-[#1a3a2a] bg-[#eef5f1]'
+                                : 'border-[#ddd7ca] bg-white hover:border-[#8aa597] hover:bg-[#f8f6f1]'
+                            }`}
+                          >
+                            <RadioGroupItem value={opt.id} id={opt.id} className="mt-1 shrink-0" />
+                            <div className="flex items-start gap-2.5 flex-1 min-w-0 font-sans text-[14px] md:text-[15px] font-normal leading-[1.5] text-[#13251d]">
+                              <span
+                                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-bold ${
+                                  isSelected ? 'bg-[#1a3a2a] text-white' : 'bg-[#f1ede4] text-[#4a564f]'
+                                }`}
+                              >
+                                {letters[idx]}
+                              </span>
+                              <div className="flex-1 min-w-0">
+                                <BilingualText textEn={opt.textEn} textHi={opt.textHi} className="font-normal" />
+                              </div>
+                            </div>
+                          </Label>
+                        );
+                      })}
+                    </RadioGroup>
+                    <div
+                      className={cn(
+                        'rounded-xl border p-3.5 shrink-0',
+                        needsConfidenceTag ? 'border-amber-300 bg-amber-50' : 'border-[#e2ddd1] bg-[#f8f6f1]'
+                      )}
+                    >
+                      {currentAnswer?.selectedOptionId ? (
+                        <div className="space-y-1">
+                          {needsConfidenceTag && (
+                            <p className="text-[11px] font-bold text-amber-900">
+                              Please tag your confidence level below:
+                            </p>
+                          )}
                           <ConfidenceSelector
                             selected={currentAnswer.confidence}
                             onSelect={handleConfidenceSelect}
                           />
-                        ) : (
-                          <p className="text-xs font-medium text-[#5b665f]">
-                            Select an option above to tag your confidence (<strong className="text-[#13251d]">Sure Shot</strong>, <strong className="text-[#13251d]">50/50</strong>, <strong className="text-[#13251d]">Only 1 Option Known</strong>, or <strong className="text-[#13251d]">Blind Guess</strong>).
-                          </p>
-                        )}
-                      </div>
+                        </div>
+                      ) : (
+                        <p className="text-xs font-medium text-[#5b665f]">
+                          Select an option above to tag your confidence (<strong className="text-[#13251d]">Sure Shot</strong>, <strong className="text-[#13251d]">50/50</strong>, <strong className="text-[#13251d]">Only 1 Option Known</strong>, or <strong className="text-[#13251d]">Blind Guess</strong>).
+                        </p>
+                      )}
                     </div>
                   </div>
-                );
-              })()}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="sticky bottom-0 border-t border-[#e2ddd1] bg-white px-4 py-2.5 z-30 shrink-0">
+          {/* Bottom Actions */}
+          <div className="sticky bottom-0 border-t border-[#e2ddd1] bg-white px-3 sm:px-4 py-2.5 z-30 shrink-0">
             <div className="w-full flex items-center justify-between gap-2 sm:gap-4">
               <div className="flex items-center gap-2">
                 <Button
@@ -725,11 +882,14 @@ function ExamInterface() {
                   onClick={() => {
                     markForReview(question.id);
                     if (attemptId) {
-                      eventsService.record({
-                        event_type: 'REVIEW_MARKED',
-                        question_id: parseInt(question.id, 10),
-                        payload: { status: true }
-                      }, attemptId);
+                      eventsService.record(
+                        {
+                          event_type: 'REVIEW_MARKED',
+                          question_id: parseInt(question.id, 10),
+                          payload: { status: true },
+                        },
+                        attemptId
+                      );
                     }
                     if (currentQuestionIndex < questions.length - 1) {
                       handleNext();
@@ -740,7 +900,7 @@ function ExamInterface() {
                   className="h-11 px-3 sm:px-4 bg-purple-100 text-purple-700 hover:bg-purple-200 border-purple-200"
                 >
                   <Bookmark className="w-4 h-4 sm:mr-2" />
-                  <span className="hidden sm:inline">Review & Next</span>
+                  <span className="hidden sm:inline">Review &amp; Next</span>
                 </Button>
               </div>
 
@@ -764,7 +924,7 @@ function ExamInterface() {
                     className="h-11 px-5 sm:px-8 bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
                   >
                     <CheckCircle2 className="w-4 h-4 mr-2" />
-                    SUBMIT ATTEMPT
+                    SUBMIT
                   </Button>
                 ) : (
                   <Button
@@ -782,12 +942,15 @@ function ExamInterface() {
           </div>
         </div>
 
-        <div className="w-72 border-l border-[#e2ddd1] hidden xl:block bg-white shrink-0">
-          <QuestionPalette
-            questionIds={questions.map(q => q.id)}
-            onQuestionSelect={(idx) => setCurrentQuestion(idx)}
-          />
-        </div>
+        {/* Collapsible Right Sidebar (Palette) */}
+        {!paletteCollapsed && (
+          <div className="w-72 border-l border-[#e2ddd1] hidden xl:block bg-white shrink-0">
+            <QuestionPalette
+              questionIds={questions.map((q) => q.id)}
+              onQuestionSelect={(idx) => setCurrentQuestion(idx)}
+            />
+          </div>
+        )}
       </div>
 
       {showReview && (
@@ -847,14 +1010,16 @@ function ReportProcessingScreen({
           <RefreshCw className="h-7 w-7 animate-spin" />
         </div>
         <div className="space-y-2">
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#1d9e75]">Attempt #{attemptNumber ?? 1}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#1d9e75]">
+            Attempt #{attemptNumber ?? 1}
+          </p>
           <h1 className="text-2xl font-black tracking-tight text-[#13251d]">
             Preparing Your In-Depth Report
           </h1>
           <p className="text-sm font-medium text-[#5b665f]">{status}</p>
         </div>
         <div className="grid gap-2.5 text-left sm:grid-cols-2">
-          {steps.map(step => (
+          {steps.map((step) => (
             <div key={step} className="flex items-center gap-2.5 rounded-xl border border-[#ece7dc] bg-[#f8f6f1] px-3.5 py-3">
               <div className="h-2 w-2 rounded-full bg-[#1d9e75]" />
               <span className="text-xs font-bold capitalize text-[#13251d]">{step}</span>
@@ -862,7 +1027,7 @@ function ReportProcessingScreen({
           ))}
         </div>
         {error && (
-          <div className="space-y-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-700 dark:border-rose-900 dark:bg-rose-950/20">
+          <div className="space-y-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-700">
             <p className="text-sm font-bold">{error}</p>
             <Button onClick={onRetry} variant="outline" className="rounded-xl font-bold">
               Retry Report Generation
@@ -880,22 +1045,25 @@ function ExamReviewOverlay({
   onBack,
   timeLeft,
   onNavigate,
-  onSubmit
+  onSubmit,
 }: {
-  questions: QuestionData[],
-  answers: ReturnType<typeof useExamStore.getState>['answers'],
-  onBack: () => void,
-  timeLeft: number,
-  onNavigate: (idx: number) => void,
-  onSubmit: () => Promise<void>
+  questions: QuestionData[];
+  answers: ReturnType<typeof useExamStore.getState>['answers'];
+  onBack: () => void;
+  timeLeft: number;
+  onNavigate: (idx: number) => void;
+  onSubmit: () => Promise<void>;
 }) {
   const [confirmed, setConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const answerValues = Object.values(answers);
-  const visited = answerValues.filter(a => a.status !== 'NOT_VISITED').length;
-  const attempted = answerValues.filter(a => a.status === 'ANSWERED' || a.status === 'ANSWERED_AND_MARKED').length;
-  const unattempted = answerValues.filter(a => a.status === 'UNANSWERED' || a.status === 'MARKED_FOR_REVIEW').length;
+  const visited = answerValues.filter((a) => a.status !== 'NOT_VISITED').length;
+  const attempted = answerValues.filter((a) => a.status === 'ANSWERED' || a.status === 'ANSWERED_AND_MARKED').length;
+  const unattempted = answerValues.filter((a) => a.status === 'UNANSWERED' || a.status === 'MARKED_FOR_REVIEW').length;
+  const untaggedConfidence = answerValues.filter(
+    (a) => Boolean(a.selectedOptionId) && !a.confidence
+  ).length;
   const notVisited = questions.length - visited;
   const stats = {
     total: questions.length,
@@ -903,7 +1071,7 @@ function ExamReviewOverlay({
     unattempted,
     notVisited,
     progress: questions.length ? Math.round((visited / questions.length) * 100) : 0,
-    marked: answerValues.filter(a => a.status === 'MARKED_FOR_REVIEW' || a.status === 'ANSWERED_AND_MARKED').length,
+    marked: answerValues.filter((a) => a.status === 'MARKED_FOR_REVIEW' || a.status === 'ANSWERED_AND_MARKED').length,
   };
 
   const formatTime = (seconds: number) => {
@@ -925,83 +1093,96 @@ function ExamReviewOverlay({
   };
 
   return (
-    <div className="fixed inset-0 z-[200] bg-background flex flex-col animate-in fade-in zoom-in-95 duration-200">
-      <div className="border-b p-4 flex items-center justify-between bg-zinc-50 dark:bg-zinc-950">
-        <h2 className="text-xl font-bold">Exam Final Review</h2>
-        <Button variant="ghost" onClick={onBack}>Back to Exam</Button>
+    <div className="fixed inset-0 z-[200] bg-[#fcf9f2] flex flex-col">
+      <div className="border-b border-[#e2ddd1] p-4 flex items-center justify-between bg-white">
+        <h2 className="text-xl font-black text-[#13251d]">Exam Final Review</h2>
+        <Button variant="ghost" onClick={onBack}>
+          Back to Exam
+        </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-6 md:p-12">
-        <div className="max-w-5xl mx-auto space-y-12">
-          <div className="grid gap-4 md:grid-cols-3">
-            <div className="rounded-xl border bg-white p-4 shadow-sm dark:bg-zinc-900">
-              <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Time Remaining</p>
-              <p className="mt-2 font-mono text-3xl font-black">{formatTime(timeLeft)}</p>
+      <div className="flex-1 overflow-y-auto p-6 md:p-10">
+        <div className="max-w-5xl mx-auto space-y-8">
+          {untaggedConfidence > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 font-semibold flex items-center gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
+              <span>
+                You have <strong>{untaggedConfidence} answered question(s)</strong> without a confidence tag. You can still submit, or click any question below to tag Sure Shot / 50-50 / Only 1 Known / Blind Guess.
+              </span>
             </div>
-            <div className="rounded-xl border bg-white p-4 shadow-sm dark:bg-zinc-900">
-              <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Visited Progress</p>
-              <p className="mt-2 text-3xl font-black">{stats.progress}%</p>
-              <div className="mt-3 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-                <div className="h-full bg-blue-600 transition-all" style={{ width: `${stats.progress}%` }} />
+          )}
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
+              <p className="text-xs font-bold uppercase tracking-widest text-[#5b665f]">Time Remaining</p>
+              <p className="mt-2 font-mono text-3xl font-black text-[#1a3a2a]">{formatTime(timeLeft)}</p>
+            </div>
+            <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
+              <p className="text-xs font-bold uppercase tracking-widest text-[#5b665f]">Visited Progress</p>
+              <p className="mt-2 text-3xl font-black text-[#13251d]">{stats.progress}%</p>
+              <div className="mt-3 h-2 overflow-hidden rounded-full bg-[#efeae0]">
+                <div className="h-full bg-[#1a3a2a] transition-all" style={{ width: `${stats.progress}%` }} />
               </div>
             </div>
-            <div className="rounded-xl border bg-white p-4 shadow-sm dark:bg-zinc-900">
-              <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Not Visited</p>
-              <p className="mt-2 text-3xl font-black">{stats.notVisited}</p>
+            <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
+              <p className="text-xs font-bold uppercase tracking-widest text-[#5b665f]">Not Visited</p>
+              <p className="mt-2 text-3xl font-black text-[#13251d]">{stats.notVisited}</p>
             </div>
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="p-6 rounded-2xl bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800">
-              <p className="text-sm text-blue-600 dark:text-blue-400 font-medium">Total</p>
-              <p className="text-3xl font-bold">{stats.total}</p>
+            <div className="p-5 rounded-2xl bg-white border border-[#e2ddd1]">
+              <p className="text-xs text-[#5b665f] font-bold uppercase">Total</p>
+              <p className="text-3xl font-black text-[#13251d]">{stats.total}</p>
             </div>
-            <div className="p-6 rounded-2xl bg-green-50 dark:bg-green-900/20 border border-green-100 dark:border-green-800">
-              <p className="text-sm text-green-600 dark:text-green-400 font-medium">Attempted</p>
-              <p className="text-3xl font-bold">{stats.attempted}</p>
+            <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200">
+              <p className="text-xs text-emerald-700 font-bold uppercase">Attempted</p>
+              <p className="text-3xl font-black text-emerald-900">{stats.attempted}</p>
             </div>
-            <div className="p-6 rounded-2xl bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-800">
-              <p className="text-sm text-muted-foreground font-medium">Unattempted</p>
-              <p className="text-3xl font-bold">{stats.unattempted}</p>
+            <div className="p-5 rounded-2xl bg-rose-50 border border-rose-200">
+              <p className="text-xs text-rose-700 font-bold uppercase">Unattempted</p>
+              <p className="text-3xl font-black text-rose-900">{stats.unattempted}</p>
             </div>
-            <div className="p-6 rounded-2xl bg-purple-50 dark:bg-purple-900/20 border border-purple-100 dark:border-purple-800">
-              <p className="text-sm text-purple-600 dark:text-purple-400 font-medium">Review</p>
-              <p className="text-3xl font-bold">{stats.marked}</p>
+            <div className="p-5 rounded-2xl bg-purple-50 border border-purple-200">
+              <p className="text-xs text-purple-700 font-bold uppercase">Review</p>
+              <p className="text-3xl font-black text-purple-900">{stats.marked}</p>
             </div>
           </div>
 
-          <div className="space-y-6">
-            <h3 className="text-lg font-semibold flex items-center gap-2">
-              <Target className="w-5 h-5 text-primary" />
+          <div className="space-y-4">
+            <h3 className="text-lg font-bold flex items-center gap-2 text-[#13251d]">
+              <Target className="w-5 h-5 text-[#1d9e75]" />
               Question Response Status
             </h3>
-            <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-10 lg:grid-cols-12 gap-3">
+            <div className="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12 gap-2.5">
               {questions.map((q, idx) => {
                 const ans = answers[q.id];
                 const status = ans?.status || 'NOT_VISITED';
+                const missingConf = Boolean(ans?.selectedOptionId) && !ans?.confidence;
 
-                let bgColor = "bg-zinc-100 dark:bg-zinc-800 text-zinc-400";
-                let borderColor = "border-zinc-200 dark:border-zinc-700";
+                let bgColor = 'bg-white text-[#5b665f]';
+                let borderColor = 'border-[#d8d1c2]';
 
                 if (status === 'ANSWERED') {
-                  bgColor = "bg-green-600 text-white";
-                  borderColor = "border-green-700";
+                  bgColor = 'bg-[#1a3a2a] text-white';
+                  borderColor = missingConf ? 'border-amber-400 ring-2 ring-amber-400' : 'border-[#1a3a2a]';
                 } else if (status === 'MARKED_FOR_REVIEW') {
-                  bgColor = "bg-purple-600 text-white";
-                  borderColor = "border-purple-700";
+                  bgColor = 'bg-purple-600 text-white';
+                  borderColor = 'border-purple-700';
                 } else if (status === 'ANSWERED_AND_MARKED') {
-                  bgColor = "bg-purple-600 text-white ring-2 ring-purple-400 ring-offset-2 dark:ring-offset-zinc-900";
-                  borderColor = "border-purple-700";
+                  bgColor = 'bg-purple-600 text-white ring-2 ring-purple-400';
+                  borderColor = 'border-purple-700';
                 } else if (status === 'UNANSWERED') {
-                  bgColor = "bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300";
-                  borderColor = "border-rose-200 dark:border-rose-800";
+                  bgColor = 'bg-rose-50 text-rose-700';
+                  borderColor = 'border-rose-200';
                 }
 
                 return (
                   <button
                     key={q.id}
                     onClick={() => onNavigate(idx)}
-                    className={`w-10 h-10 rounded-lg border text-sm font-bold flex items-center justify-center transition-all hover:scale-110 active:scale-95 ${bgColor} ${borderColor}`}
+                    className={`w-10 h-10 rounded-lg border text-sm font-bold flex items-center justify-center transition-all hover:scale-105 ${bgColor} ${borderColor}`}
+                    title={missingConf ? `Q${idx + 1} — Missing confidence tag` : `Q${idx + 1}`}
                   >
                     {idx + 1}
                   </button>
@@ -1010,45 +1191,39 @@ function ExamReviewOverlay({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-6 p-4 bg-muted/30 rounded-xl text-xs font-medium">
-            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded bg-green-600"></div><span>Answered</span></div>
-            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded bg-rose-50 border border-rose-200"></div><span>Unanswered</span></div>
-            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded bg-purple-600"></div><span>Marked for Review</span></div>
-            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded bg-purple-600 ring-1 ring-purple-400 ring-offset-1"></div><span>Answered & Marked</span></div>
-            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded bg-zinc-100 border border-zinc-200"></div><span>Not Visited</span></div>
-          </div>
-
-          <div className="pt-12 border-t flex flex-col items-center space-y-6 text-center">
-            <div className="max-w-md space-y-3">
-              <h3 className="text-2xl font-bold text-destructive">Ready to submit?</h3>
-              <p className="text-muted-foreground">
-                Once you submit the test, you will not be able to change your answers.
-                Please ensure you have reviewed all marked questions.
+          <div className="pt-8 border-t border-[#e2ddd1] flex flex-col items-center space-y-5 text-center">
+            <div className="max-w-md space-y-2">
+              <h3 className="text-2xl font-black text-[#13251d]">Ready to submit?</h3>
+              <p className="text-sm text-[#5b665f]">
+                Once you submit the test, your report and mistake bank update automatically.
               </p>
             </div>
 
-            <div className="flex flex-col gap-4 w-full max-w-sm">
-              <div className="flex items-center gap-3 p-4 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/50 rounded-xl">
+            <div className="flex flex-col gap-3 w-full max-w-sm">
+              <label
+                htmlFor="confirm-submit"
+                className="flex items-center gap-3 p-4 bg-white border border-[#e2ddd1] rounded-xl cursor-pointer text-left text-sm font-medium"
+              >
                 <input
                   type="checkbox"
                   id="confirm-submit"
                   checked={confirmed}
                   onChange={(e) => setConfirmed(e.target.checked)}
-                  className="w-5 h-5 accent-destructive"
+                  className="w-5 h-5 accent-[#1a3a2a]"
                 />
-                <label htmlFor="confirm-submit" className="text-sm font-medium cursor-pointer">
-                  I understand that I cannot resume this test after submission.
-                </label>
-              </div>
+                <span>I understand that I cannot resume this attempt after submission.</span>
+              </label>
 
               <Button
                 onClick={handleFinalSubmit}
                 disabled={!confirmed || submitting}
-                className="h-14 text-lg font-bold bg-green-600 hover:bg-green-700 text-white shadow-xl shadow-green-500/20 transition-all disabled:opacity-50 disabled:grayscale"
+                className="h-13 text-base font-bold bg-[#1a3a2a] hover:bg-[#10291d] text-white disabled:opacity-50"
               >
-                {submitting ? "Submitting Exam..." : "Submit Final Test"}
+                {submitting ? 'Submitting Exam...' : 'Submit Final Test'}
               </Button>
-              <Button variant="ghost" onClick={onBack}>Return to Question Paper</Button>
+              <Button variant="ghost" onClick={onBack}>
+                Return to Question Paper
+              </Button>
             </div>
           </div>
         </div>
