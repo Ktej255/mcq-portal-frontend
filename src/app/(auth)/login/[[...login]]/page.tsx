@@ -13,7 +13,7 @@ import { canUsePreviewAuth, isLocalTestingHost } from "@/lib/auth/local-testing"
 import { PRIMARY_MASTER_EMAIL } from "@/lib/auth/master-access";
 
 const authDebug = env.NEXT_PUBLIC_DEBUG_API === "true";
-const studentPreviewRoutes = ["/dashboard", "/upsc", "/reports", "/revision", "/history", "/tests"];
+const studentPreviewRoutes = ["/dashboard", "/upsc", "/reports", "/revision", "/history", "/tests", "/simulation"];
 
 const isStudentPreviewRoute = (path: string) => {
   return studentPreviewRoutes.some((route) => path === route || path.startsWith(`${route}/`));
@@ -25,13 +25,13 @@ const subscribeToNothing = () => () => {};
 const notOnServer = () => false;
 
 function safeRedirectPath(path: string) {
-  return path.startsWith("/") && !path.startsWith("//") ? path : "/dashboard";
+  return path.startsWith("/") && !path.startsWith("//") ? path : "/simulation/lobby";
 }
 
 export default function LoginPage() {
   const { signInWithGoogle, sendEmailOtp, devLogin, user, loading: authLoading } = useAuth();
   const searchParams = useSearchParams();
-  const redirectPath = safeRedirectPath(searchParams.get("redirect") || "/dashboard");
+  const redirectPath = safeRedirectPath(searchParams.get("redirect") || "/simulation/lobby");
   const masterPreviewRequested = searchParams.get("master") === "1";
   const localTestingHost = useSyncExternalStore(subscribeToNothing, isLocalTestingHost, notOnServer);
   const fallbackAvailable = useSyncExternalStore(subscribeToNothing, canUsePreviewAuth, notOnServer);
@@ -147,13 +147,13 @@ export default function LoginPage() {
                 Open your study workspace cleanly.
               </h1>
               <p className="max-w-xl text-base font-semibold leading-7 text-[#5d675f]">
-                Clerk now handles student identity, email login, Google login, and session recovery. The learning
-                dashboard stays focused on today&apos;s task, gaps, revision timing, and progress.
+                Clerk now handles student identity, email login, Google login, and session recovery. After signing in,
+                you go straight to your Assigned MCQs.
               </p>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              {["Stable session", "Email and Google login", "Cleaner recovery", "No Supabase auth dependency"].map(
+              {["Stable session", "Email and Google login", "Cleaner recovery", "Direct to Assigned MCQs"].map(
                 (item) => (
                   <div key={item} className="flex items-center gap-3 rounded-lg border border-[#dcd5c7] bg-[#fffdf8] p-3">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-[#1d9e75]" />
@@ -215,18 +215,17 @@ export default function LoginPage() {
           </div>
 
           <div className="space-y-4">
-            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#1d9e75]">June Geography Batch</p>
+            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#1d9e75]">UPSC Prelims 2027</p>
             <h1 className="max-w-2xl text-4xl font-black tracking-tight md:text-6xl">
               Study one clear task at a time.
             </h1>
             <p className="max-w-xl text-base font-semibold leading-7 text-[#5d675f]">
-              Your dashboard focuses on today&apos;s task, learning gaps, revision timing, and progress. Everything else
-              stays behind the scenes until it is useful.
+              Your dashboard opens directly on Assigned MCQs, with My Journey, My Results, and My Mistakes one tap away.
             </p>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            {["Today's task first", "Gap after practice", "Revision at the right time", "Progress without noise"].map(
+            {["Assigned MCQs first", "Gap after practice", "All mistakes together", "Progress without noise"].map(
               (item) => (
                 <div key={item} className="flex items-center gap-3 rounded-lg border border-[#dcd5c7] bg-[#fffdf8] p-3">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-[#1d9e75]" />
