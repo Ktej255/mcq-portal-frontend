@@ -51,6 +51,10 @@ import { ProtectedRoute } from '@/components/shared/ProtectedRoute';
 
 type MobileLangMode = 'EN' | 'HI' | 'BOTH';
 
+function httpStatusOf(err: unknown): number | undefined {
+  return (err as { response?: { status?: number } })?.response?.status;
+}
+
 function ExamInterface() {
   const params = useParams();
   const searchParams = useSearchParams();
@@ -94,6 +98,7 @@ function ExamInterface() {
   useEffect(() => {
     if (!testId) return;
     let cancelled = false;
+    let redirected = false;
 
     const fetchExamData = async () => {
       try {
@@ -146,18 +151,70 @@ function ExamInterface() {
             created_at: new Date().toISOString(),
           };
         } else {
-          const [resQ, resT, resState] = await Promise.all([
-            examService.getQuestions(testId as string),
-            examService.getTestById(testId as string),
-            attemptId ? examService.getAttemptState(attemptId) : Promise.resolve(null),
-          ]);
+          const testIdStr = String(testId);
+          let resQ: QuestionData[];
+          let resT: TestMetadata;
+          try {
+            [resQ, resT] = await Promise.all([
+              examService.getQuestions(testIdStr),
+              examService.getTestById(testIdStr),
+            ]);
+          } catch (accessErr: unknown) {
+            if (cancelled) return;
+            if (httpStatusOf(accessErr) === 403) {
+              // Unassigned paper (e.g. Riya on EN Test 1) or locked Saturday test -> go straight to student's own lobby.
+              redirected = true;
+              toast.info('Opening your assigned tests.');
+              router.replace('/simulation/lobby');
+              return;
+            }
+            throw accessErr;
+          }
+          if (cancelled) return;
           qData = resQ;
           tData = resT;
-          attemptState = resState;
+
+          if (attemptId) {
+            try {
+              attemptState = await examService.getAttemptState(attemptId);
+            } catch (stateErr: unknown) {
+              if (cancelled) return;
+              const status = httpStatusOf(stateErr);
+              if (status === 404 || status === 403) {
+                // Stale or another user's attemptId (e.g. /exam/1?attemptId=5) on an ALLOWED test:
+                // Seamlessly start or resume THIS student's own attempt — zero refresh, zero error screen!
+                const ownAttempt = await examService.startSimulation(testIdStr);
+                if (cancelled) return;
+                if (ownAttempt.attemptId && ownAttempt.attemptId !== attemptId) {
+                  redirected = true;
+                  router.replace(
+                    `/exam/${encodeURIComponent(testIdStr)}?attemptId=${encodeURIComponent(ownAttempt.attemptId)}`
+                  );
+                  return;
+                }
+                redirected = true;
+                router.replace('/simulation/lobby');
+                return;
+              }
+              throw stateErr;
+            }
+          } else {
+            // Direct /exam/[testId] link with no attemptId -> start/resume own attempt so answers save cleanly.
+            const ownAttempt = await examService.startSimulation(testIdStr);
+            if (cancelled) return;
+            if (ownAttempt.attemptId) {
+              redirected = true;
+              router.replace(
+                `/exam/${encodeURIComponent(testIdStr)}?attemptId=${encodeURIComponent(ownAttempt.attemptId)}`
+              );
+              return;
+            }
+          }
         }
         if (cancelled) return;
 
         if (attemptState?.status === 'CLOSED') {
+          redirected = true;
           router.replace(`/reports?attemptId=${attemptId}`);
           return;
         }
@@ -234,12 +291,24 @@ function ExamInterface() {
 
         setQuestions(qData);
         setTestMetadata(tData);
-      } catch (err) {
+      } catch (err: unknown) {
         if (cancelled) return;
         console.error('Failed to fetch exam data:', err);
-        setError(err instanceof ExamQuestionResponseError ? err.message : 'Failed to load exam questions.');
+        if (err instanceof ExamQuestionResponseError) {
+          setError(err.message);
+        } else {
+          const status = httpStatusOf(err);
+          const msg = err instanceof Error ? err.message : '';
+          if (status === 401 || msg.includes('Token unavailable')) {
+            setError('Your login session expired. Please sign in again to open your test.');
+          } else if (status === 403) {
+            setError('This test is not assigned to your account or has not unlocked yet.');
+          } else {
+            setError('Could not load exam questions right now. Please check your internet connection and retry.');
+          }
+        }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !redirected) setLoading(false);
       }
     };
 
@@ -292,25 +361,53 @@ function ExamInterface() {
 
   if (loading)
     return (
-      <div className="flex flex-col h-screen items-center justify-center space-y-4">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
-        <p className="text-muted-foreground animate-pulse">Initializing secure exam environment...</p>
+      <div className="flex flex-col h-screen items-center justify-center bg-[#fcf9f2] space-y-4 font-sans">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#1a3a2a]"></div>
+        <p className="text-sm font-semibold text-[#4a564f]">Opening your question paper...</p>
       </div>
     );
 
   if (error)
     return (
-      <div className="flex flex-col h-screen items-center justify-center text-center p-4">
-        <p className="text-red-500 mb-4">{error}</p>
-        <Button onClick={() => window.location.reload()}>Retry</Button>
+      <div className="flex flex-col min-h-screen items-center justify-center bg-[#fcf9f2] text-center p-6 font-sans">
+        <div className="w-full max-w-md rounded-2xl border border-[#e2ddd1] bg-white p-6 space-y-4 shadow-sm">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 border border-rose-200 text-rose-700">
+            <AlertTriangle className="h-6 w-6" />
+          </div>
+          <h1 className="text-lg font-black text-[#13251d]">Unable to open this test link</h1>
+          <p className="text-sm text-[#4a564f] leading-relaxed">{error}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <Button
+              onClick={() => router.push('/simulation/lobby')}
+              className="bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
+            >
+              Go to Assigned MCQs
+            </Button>
+            <Button variant="outline" onClick={() => window.location.reload()} className="border-[#d8d1c2] font-bold">
+              Retry
+            </Button>
+          </div>
+        </div>
       </div>
     );
 
   if (!question)
     return (
-      <div className="flex flex-col h-screen items-center justify-center text-center p-4">
-        <p className="text-red-500 mb-4">The selected exam question is unavailable.</p>
-        <Button onClick={() => window.location.reload()}>Retry</Button>
+      <div className="flex flex-col min-h-screen items-center justify-center bg-[#fcf9f2] text-center p-6 font-sans">
+        <div className="w-full max-w-md rounded-2xl border border-[#e2ddd1] bg-white p-6 space-y-4 shadow-sm">
+          <p className="text-sm font-semibold text-rose-700">The selected exam question is unavailable.</p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <Button
+              onClick={() => router.push('/simulation/lobby')}
+              className="bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
+            >
+              Go to Assigned MCQs
+            </Button>
+            <Button variant="outline" onClick={() => window.location.reload()} className="border-[#d8d1c2] font-bold">
+              Retry
+            </Button>
+          </div>
+        </div>
       </div>
     );
 
@@ -376,7 +473,7 @@ function ExamInterface() {
         toast.success(timeUp ? 'Time is up. Your test was submitted.' : 'Forensic report generated.');
         router.push(`/reports?attemptId=${attemptId}`);
       } else {
-        router.push('/dashboard');
+        router.push('/simulation/lobby');
       }
     } catch (err: unknown) {
       console.error('Submission failed:', err);
