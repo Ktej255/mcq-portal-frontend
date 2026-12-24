@@ -33,7 +33,7 @@ export default async function proxy(request: NextRequest, event: NextFetchEvent)
         const user = await (await clerkClient()).users.getUser(userId);
         const email = user.primaryEmailAddress?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
         if (!isMasterEmail(email)) {
-          return NextResponse.redirect(new URL("/upsc", req.url));
+          return NextResponse.redirect(new URL("/simulation/lobby", req.url));
         }
       }
     }

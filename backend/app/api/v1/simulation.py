@@ -4,7 +4,7 @@ from app.db.session import get_db
 from app.models.domain import Test, Attempt, AttemptStatusEnum, ExamEvent
 from app.api.dependencies import get_current_user
 from app.services.attempt_lock_manager import AttemptLockManager
-from app.services.test_engine_service import close_expired_attempt, count_published_questions
+from app.services.test_engine_service import close_expired_attempt, count_published_questions, user_can_access_test
 from datetime import datetime, timezone
 
 router = APIRouter()
@@ -19,6 +19,12 @@ async def start_simulation(
     test = db.query(Test).filter(Test.id == test_id, Test.is_active == True).first()
     if not test:
         raise HTTPException(status_code=404, detail="Test not found or inactive")
+
+    if not user_can_access_test(db, test_id, current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="This test is not assigned to your account or is not yet open.",
+        )
 
     if count_published_questions(db, test_id) == 0:
         raise HTTPException(

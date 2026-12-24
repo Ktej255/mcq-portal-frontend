@@ -22,8 +22,8 @@ export default function SignUpPage() {
               Create your learning workspace.
             </h1>
             <p className="max-w-xl text-base font-semibold leading-7 text-[#5d675f]">
-              Clerk creates the account. UPSC Command then keeps the learning path simple: today&apos;s task, gap,
-              revision timing, and progress.
+              Clerk creates the account. UPSC Command then keeps the learning path simple: assigned MCQs, results,
+              mistake bank, and weekly progress.
             </p>
           </div>
 
@@ -43,7 +43,7 @@ export default function SignUpPage() {
           <div className="mt-6">
             {clerkConfigReady ? (
               <div className="[&_.cl-card]:w-full [&_.cl-card]:shadow-none">
-                <SignUp routing="hash" fallbackRedirectUrl="/dashboard" forceRedirectUrl="/dashboard" />
+                <SignUp routing="hash" fallbackRedirectUrl="/simulation/lobby" forceRedirectUrl="/simulation/lobby" />
               </div>
             ) : (
               <div className="rounded-lg border border-[#ef9f27]/50 bg-[#fff8e8] p-4 text-[#6f4a12]">
@@ -59,7 +59,7 @@ export default function SignUpPage() {
                         href="/login"
                         className="inline-flex min-h-11 items-center justify-center rounded-md bg-[#1a3a2a] px-4 text-xs font-black text-white transition hover:bg-[#10291d]"
                       >
-                        Go to login & preview
+                        Go to login &amp; preview
                         <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
                       </Link>
                     </div>

@@ -1,8 +1,8 @@
 import { redirect } from "next/navigation";
 
-// Canonical student home is /upsc (UPSC Daily Mission Control).
-// The legacy /dashboard surface now redirects there to remove the
-// duplicate "home" experience.
+// Canonical student landing page is /simulation/lobby (Assigned MCQ Tests)
+// so every logged-in student immediately sees their Sectional & Saturday tests
+// without wading through the legacy Geography LMS surface.
 export default function DashboardHome() {
-  redirect("/upsc");
+  redirect("/simulation/lobby");
 }

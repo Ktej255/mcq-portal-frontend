@@ -45,7 +45,7 @@ export function SiteNav() {
         </div>
 
         <div className="hidden items-center gap-3 md:flex">
-          <Link href="/login?redirect=/upsc" className="text-sm font-black text-[#13251d] transition hover:text-[#085041]">
+          <Link href="/login?redirect=/simulation/lobby" className="text-sm font-black text-[#13251d] transition hover:text-[#085041]">
             Log in
           </Link>
           <Link
@@ -86,7 +86,7 @@ export function SiteNav() {
                 </Link>
               ))}
               <Link
-                href="/login?redirect=/upsc"
+                href="/login?redirect=/simulation/lobby"
                 onClick={() => setOpen(false)}
                 className="flex min-h-11 items-center rounded-md px-3 py-2 text-sm font-black text-[#13251d] hover:bg-[#e7f5ee]"
               >
