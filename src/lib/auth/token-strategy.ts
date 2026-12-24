@@ -59,14 +59,14 @@ export async function resolveToken(forceRefresh = false): Promise<string | null>
  * Polling version of token resolution for use in request interceptors
  * where a provider session may still be hydrating in the browser.
  */
-export async function waitForToken(maxRetries = 50): Promise<string | null> {
+export async function waitForToken(maxRetries = 100): Promise<string | null> {
   for (let i = 0; i < maxRetries; i++) {
     const token = await resolveToken();
     if (token) return token;
-    
-    // If not found, wait 100ms
+
+    // Wait 100ms (up to 10s total on slower mobile connections)
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  
+
   return null;
 }
