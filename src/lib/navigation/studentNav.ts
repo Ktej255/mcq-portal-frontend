@@ -156,6 +156,12 @@ export const studentNavSections: StudentNavSection[] = [
         match: (pathname) =>
           pathname.startsWith("/mains-writing") || pathname.startsWith("/upsc/answer-upload"),
       },
+      {
+        name: "Monthly Report",
+        href: "/monthly-report",
+        icon: CalendarCheck,
+        match: (pathname) => pathname.startsWith("/monthly-report"),
+      },
     ],
   },
 ];

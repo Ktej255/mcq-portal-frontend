@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -26,6 +26,7 @@ from app.models.domain import (
 )
 from app.schemas.common import StandardResponse
 from app.services import report_service
+from app.services.auto_close import auto_close_expired_attempts
 
 router = APIRouter(dependencies=[Depends(get_current_admin)])
 
@@ -199,6 +200,12 @@ def get_student_monitor(
     test runs by default so real student attempts always start at Attempt #1.
     """
     now_utc = datetime.now(timezone.utc)
+
+    # Auto-close any expired IN_PROGRESS attempts across all students before reading monitor state.
+    try:
+        auto_close_expired_attempts(db)
+    except Exception:
+        pass
 
     # 1. Active tests & published question counts
     tests = db.query(Test).filter(Test.is_active.is_(True)).all()
@@ -883,3 +890,4 @@ def get_admin_attempt_detail(
             "review": review_items,
         },
     )
+
