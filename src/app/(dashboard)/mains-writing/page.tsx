@@ -169,7 +169,7 @@ export default function MainsLobbyPage() {
               return (
                 <Link
                   key={a.id}
-                  href={`/mains/${a.id}`}
+                  href={`/mains-writing/${a.id}`}
                   className="group flex flex-col justify-between rounded-xl border border-[#e2ddd1] bg-white p-5 transition-colors hover:border-[#1a3a2a]"
                 >
                   <div>

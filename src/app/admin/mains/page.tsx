@@ -149,8 +149,30 @@ export default function AdminMainsPage() {
   }, []);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    let active = true;
+    Promise.all([
+      apiClient.get('admin/mains/readiness'),
+      apiClient.get('admin/mains/students'),
+      apiClient.get('admin/mains/submissions'),
+      apiClient.get('admin/mains/feedback-diagnostics'),
+    ])
+      .then(([r, st, sub, diag]) => {
+        if (!active) return;
+        setReadiness(r.data);
+        setStudents(st.data.students ?? []);
+        setSubmissions(sub.data.submissions ?? []);
+        setDiagnostics(diag.data);
+      })
+      .catch(() => {
+        if (active) setBanner('Failed loading Admin Mains console.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const toggleUser = (id: number) => {
     setSelectedUsers((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));

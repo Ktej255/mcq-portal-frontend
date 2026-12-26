@@ -575,8 +575,26 @@ export default function MainsAssignmentWorkspacePage() {
   }, [assignmentId]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!Number.isFinite(assignmentId)) return;
+    let active = true;
+    mainsService
+      .getAssignmentDetail(assignmentId)
+      .then((data) => {
+        if (!active) return;
+        setError(null);
+        setDetail(data);
+        if (data.medium === 'HI') setMedium('HI');
+      })
+      .catch(() => {
+        if (active) setError('Could not load this Mains paper.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [assignmentId]);
 
   useEffect(() => {
     if (timerQid === null) return;
@@ -694,7 +712,7 @@ export default function MainsAssignmentWorkspacePage() {
     return (
       <div className="min-h-screen bg-[#fcf9f2] p-8 text-center">
         <p className="text-sm text-red-700">{error ?? 'Assignment not found.'}</p>
-        <Link href="/mains" className="mt-4 inline-block text-sm font-semibold text-[#1a3a2a] underline">
+        <Link href="/mains-writing" className="mt-4 inline-block text-sm font-semibold text-[#1a3a2a] underline">
           ← Back to Mains Papers
         </Link>
       </div>
@@ -708,7 +726,7 @@ export default function MainsAssignmentWorkspacePage() {
         <div className="flex flex-col gap-3 rounded-xl border border-[#e2ddd1] bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <Link
-              href="/mains"
+              href="/mains-writing"
               className="inline-flex items-center gap-1 text-xs font-semibold text-[#1a3a2a] hover:underline"
             >
               <ArrowLeft className="h-3.5 w-3.5" />

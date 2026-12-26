@@ -151,10 +151,10 @@ export const studentNavSections: StudentNavSection[] = [
       },
       {
         name: "Mains Writing",
-        href: "/mains",
+        href: "/mains-writing",
         icon: FileSignature,
         match: (pathname) =>
-          pathname.startsWith("/mains") || pathname.startsWith("/upsc/answer-upload"),
+          pathname.startsWith("/mains-writing") || pathname.startsWith("/upsc/answer-upload"),
       },
     ],
   },
