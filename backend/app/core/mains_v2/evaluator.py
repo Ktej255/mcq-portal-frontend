@@ -35,9 +35,10 @@ logger = logging.getLogger(__name__)
 EVAL_PROMPT_VERSION = "v1.1"
 _DEFAULT_GEMINI_CANDIDATES = [
     "gemini-flash-latest",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash",
+    "gemini-3.0-flash",
+    "gemini-3.8-flash",
 ]
 _DEFAULT_OPENROUTER_VISION_MODELS = [
     "google/gemma-4-31b-it:free",
@@ -161,10 +162,11 @@ def _discover_gemini_models(key: str) -> list[str]:
                 low = name.lower()
                 if "flash" in low and not any(x in low for x in ("tts", "audio", "image", "embedding", "live", "thinking-exp")):
                     discovered.append(name)
-            # Put reliable production aliases first (avoid hitting one overloaded flagship only)
-            preferred = [n for n in ("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash") if n in discovered]
+            # Put live rolling aliases first (skip deprecated 2.5 models unavailable to new keys)
+            preferred = [n for n in ("gemini-flash-latest", "gemini-flash-lite-latest") if n in discovered]
+            skip_legacy = {"gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite"}
             others = sorted(
-                [n for n in discovered if n not in preferred],
+                [n for n in discovered if n not in preferred and n not in skip_legacy],
                 key=lambda n: (
                     1 if "preview" in n else 0,
                     -int(float(m.group(1)) * 10) if (m := re.search(r"gemini-(\d+(?:\.\d+)?)", n)) else 0,
@@ -173,14 +175,14 @@ def _discover_gemini_models(key: str) -> list[str]:
             )
             combined = preferred + others
             if combined:
-                _GEMINI_MODELS_CACHE = (now, combined[:6])
-                discovered = combined[:6]
+                _GEMINI_MODELS_CACHE = (now, combined[:8])
+                discovered = combined[:8]
         else:
             logger.warning("Gemini model discovery failed: %s", _safe_err_detail(resp))
     except Exception as exc:
         logger.warning("Gemini model discovery exception: %s", exc)
 
-    pool = discovered[:5] if discovered else list(_DEFAULT_GEMINI_CANDIDATES)
+    pool = discovered[:6] if discovered else list(_DEFAULT_GEMINI_CANDIDATES)
     if explicit:
         return [explicit] + [m for m in pool if m != explicit]
     return pool
@@ -282,12 +284,12 @@ def _call_gemini_vision(
     }
 
     last_err = "no candidate succeeded"
-    for model in candidates[:4]:
-        remaining = (deadline - time.time()) if deadline else 28.0
-        if remaining < 6.0:
+    for model in candidates[:6]:
+        remaining = (deadline - time.time()) if deadline else 55.0
+        if remaining < 8.0:
             last_err = f"{last_err}; deadline reached"
             break
-        per_timeout = min(28.0, remaining)
+        per_timeout = min(60.0 if "latest" in model else 35.0, remaining)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         try:
             with httpx.Client(timeout=per_timeout) as client:
@@ -351,12 +353,12 @@ def _call_openrouter_vision(
     }
 
     last_err = "no model succeeded"
-    for model in candidates[:4]:
-        remaining = (deadline - time.time()) if deadline else 28.0
+    for model in candidates[:6]:
+        remaining = (deadline - time.time()) if deadline else 25.0
         if remaining < 6.0:
             last_err = f"{last_err}; deadline reached"
             break
-        per_timeout = min(28.0, remaining)
+        per_timeout = min(25.0, remaining)
         payload = {
             "model": model,
             "temperature": 0.2,
@@ -404,11 +406,11 @@ def _call_openrouter_vision(
 
 
 def _run_vision_with_fallback(prompt: str, images: list[tuple[bytes, str]], *, max_tokens: int = 4096) -> tuple[dict[str, Any], str]:
-    deadline = time.time() + 135.0
+    deadline = time.time() + 160.0
     errors: list[str] = []
     if _gemini_key():
         try:
-            return _call_gemini_vision(prompt, images, max_tokens=max_tokens, deadline=time.time() + 65.0)
+            return _call_gemini_vision(prompt, images, max_tokens=max_tokens, deadline=time.time() + 115.0)
         except Exception as exc:
             errors.append(str(exc))
             logger.warning("Gemini failed, trying OpenRouter fallback: %s", exc)
@@ -495,7 +497,7 @@ Return STRICT JSON ONLY with this exact schema (no markdown, no extra keys):
   "max_marks": {max_marks},
   "demand_met_pct": 65,
   "est_word_count": 145,
-  "ocr_text": "Clean transcription of the student's handwritten answer across all pages",
+  "ocr_text": "Concise key-point transcription of the student's handwritten answer (max ~350 words)",
   "ocr_confidence": "HIGH | MEDIUM | LOW",
   "diagram_status": "PRESENT_STRONG | PRESENT_BASIC | PRESENT_ERROR | MISSING_RECOMMENDED | NOT_REQUIRED",
   "pillar_scores": {{
