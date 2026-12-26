@@ -142,10 +142,9 @@ def _discover_gemini_models(key: str) -> list[str]:
 
     discovered: list[str] = []
     try:
-        with httpx.Client(timeout=12.0) as client:
+        with httpx.Client(timeout=10.0) as client:
             resp = client.get(
                 "https://generativelanguage.googleapis.com/v1beta/models",
-                params={"key": key},
                 headers={"x-goog-api-key": key},
             )
         if resp.status_code == 200:
@@ -160,32 +159,28 @@ def _discover_gemini_models(key: str) -> list[str]:
                 if not name:
                     continue
                 low = name.lower()
-                # Prefer modern Gemini Flash multimodal models; skip audio/tts/embedding/imagen
                 if "flash" in low and not any(x in low for x in ("tts", "audio", "image", "embedding", "live", "thinking-exp")):
                     discovered.append(name)
-            # Rank newer non-lite flash models first
-            def _rank(n: str) -> tuple[int, int, str]:
-                ver = 0
-                mver = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
-                if mver:
-                    ver = int(float(mver.group(1)) * 10)
-                is_lite = 1 if "lite" in n else 0
-                is_preview = 1 if "preview" in n else 0
-                return (-ver, is_preview, is_lite, n)  # type: ignore[return-value]
-            discovered.sort(key=lambda n: (
-                -int(float(m.group(1)) * 10) if (m := re.search(r"gemini-(\d+(?:\.\d+)?)", n)) else 0,
-                1 if "preview" in n else 0,
-                1 if "lite" in n else 0,
-                n,
-            ))
-            if discovered:
-                _GEMINI_MODELS_CACHE = (now, discovered[:5])
+            # Put reliable production aliases first (avoid hitting one overloaded flagship only)
+            preferred = [n for n in ("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash") if n in discovered]
+            others = sorted(
+                [n for n in discovered if n not in preferred],
+                key=lambda n: (
+                    1 if "preview" in n else 0,
+                    -int(float(m.group(1)) * 10) if (m := re.search(r"gemini-(\d+(?:\.\d+)?)", n)) else 0,
+                    n,
+                ),
+            )
+            combined = preferred + others
+            if combined:
+                _GEMINI_MODELS_CACHE = (now, combined[:6])
+                discovered = combined[:6]
         else:
             logger.warning("Gemini model discovery failed: %s", _safe_err_detail(resp))
     except Exception as exc:
         logger.warning("Gemini model discovery exception: %s", exc)
 
-    pool = discovered[:4] if discovered else list(_DEFAULT_GEMINI_CANDIDATES)
+    pool = discovered[:5] if discovered else list(_DEFAULT_GEMINI_CANDIDATES)
     if explicit:
         return [explicit] + [m for m in pool if m != explicit]
     return pool
@@ -255,15 +250,21 @@ def _fetch_feedback_memory(db: Session, *, medium: str, category_filter: list[st
     return "\n".join(lines)
 
 
-def _call_gemini_vision(prompt: str, images: list[tuple[bytes, str]], *, max_tokens: int = 4096) -> tuple[dict[str, Any], str]:
+def _call_gemini_vision(
+    prompt: str,
+    images: list[tuple[bytes, str]],
+    *,
+    max_tokens: int = 4096,
+    deadline: Optional[float] = None,
+) -> tuple[dict[str, Any], str]:
     key = _gemini_key()
     if not key:
         raise EvaluatorUnavailableError("Gemini API key not configured.")
 
-    # Auto-discover active flash models for this key so deprecated slugs don't 404
+    compact_imgs = _downscale_images(images, max_dim=1150, quality=74) if len(images) >= 3 else images
     candidates = _discover_gemini_models(key)
     parts: list[dict[str, Any]] = [{"text": prompt}]
-    for data, mime in images:
+    for data, mime in compact_imgs:
         parts.append({
             "inline_data": {
                 "mime_type": mime or "image/jpeg",
@@ -281,43 +282,57 @@ def _call_gemini_vision(prompt: str, images: list[tuple[bytes, str]], *, max_tok
     }
 
     last_err = "no candidate succeeded"
-    with httpx.Client(timeout=50.0) as client:
-        for model in candidates[:4]:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            resp = client.post(
-                url,
-                params={"key": key},
-                headers={"x-goog-api-key": key},
-                json=payload,
-            )
-            if resp.status_code == 200:
-                body = resp.json()
-                cands = body.get("candidates") or []
-                if not cands:
-                    last_err = f"{model}: empty candidates"
-                    continue
-                text_parts = (cands[0].get("content") or {}).get("parts") or []
-                raw_text = "".join(p.get("text", "") for p in text_parts if isinstance(p, dict))
-                return _extract_json(raw_text), f"gemini:{model}"
+    for model in candidates[:4]:
+        remaining = (deadline - time.time()) if deadline else 28.0
+        if remaining < 6.0:
+            last_err = f"{last_err}; deadline reached"
+            break
+        per_timeout = min(28.0, remaining)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            with httpx.Client(timeout=per_timeout) as client:
+                resp = client.post(
+                    url,
+                    headers={"x-goog-api-key": key},
+                    json=payload,
+                )
+        except Exception as exc:
+            last_err = f"{model}: {type(exc).__name__}"
+            logger.warning("Gemini model timeout/error: %s", last_err)
+            continue
 
-            last_err = f"{model} {_safe_err_detail(resp)}"
-            logger.warning("Gemini model failed: %s", last_err)
-            # Auth / bad key / API disabled fails the same way across all models — stop early
-            if resp.status_code in (401, 403):
-                break
-            if resp.status_code == 400 and "key" in last_err.lower():
-                break
+        if resp.status_code == 200:
+            body = resp.json()
+            cands = body.get("candidates") or []
+            if not cands:
+                last_err = f"{model}: empty candidates"
+                continue
+            text_parts = (cands[0].get("content") or {}).get("parts") or []
+            raw_text = "".join(p.get("text", "") for p in text_parts if isinstance(p, dict))
+            return _extract_json(raw_text), f"gemini:{model}"
+
+        last_err = f"{model} {_safe_err_detail(resp)}"
+        logger.warning("Gemini model failed: %s", last_err)
+        if resp.status_code in (401, 403):
+            break
+        if resp.status_code == 400 and "key" in last_err.lower():
+            break
 
     raise EvaluatorUnavailableError(f"Gemini ({last_err})")
 
 
-def _call_openrouter_vision(prompt: str, images: list[tuple[bytes, str]], *, max_tokens: int = 4096) -> tuple[dict[str, Any], str]:
+def _call_openrouter_vision(
+    prompt: str,
+    images: list[tuple[bytes, str]],
+    *,
+    max_tokens: int = 4096,
+    deadline: Optional[float] = None,
+) -> tuple[dict[str, Any], str]:
     key = _openrouter_key()
     if not key:
         raise EvaluatorUnavailableError("OpenRouter API key not configured.")
 
-    # Use slightly smaller images on OpenRouter free tier for reliable multi-page turnaround
-    compact_imgs = _downscale_images(images, max_dim=1100, quality=72) if len(images) >= 4 else images
+    compact_imgs = _downscale_images(images, max_dim=1050, quality=70) if len(images) >= 3 else images
 
     candidates = _discover_openrouter_vision_models()
     content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
@@ -336,58 +351,64 @@ def _call_openrouter_vision(prompt: str, images: list[tuple[bytes, str]], *, max
     }
 
     last_err = "no model succeeded"
-    with httpx.Client(timeout=55.0) as client:
-        for model in candidates[:5]:
-            payload = {
-                "model": model,
-                "temperature": 0.2,
-                "max_tokens": max_tokens,
-                "messages": [{"role": "user", "content": content}],
-            }
-            try:
+    for model in candidates[:4]:
+        remaining = (deadline - time.time()) if deadline else 28.0
+        if remaining < 6.0:
+            last_err = f"{last_err}; deadline reached"
+            break
+        per_timeout = min(28.0, remaining)
+        payload = {
+            "model": model,
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": content}],
+        }
+        try:
+            with httpx.Client(timeout=per_timeout) as client:
                 resp = client.post(
                     "https://openrouter.ai/api/v1/chat/completions",
                     headers=headers,
                     json=payload,
                 )
+        except Exception as exc:
+            last_err = f"{model}: {type(exc).__name__}"
+            continue
+
+        if resp.status_code == 200:
+            try:
+                body = resp.json()
+                choices = body.get("choices") or []
+                if not choices:
+                    last_err = f"{model}: empty choices"
+                    continue
+                msg_content = (choices[0].get("message") or {}).get("content") or ""
+                if isinstance(msg_content, list):
+                    raw_text = "".join(
+                        str(p.get("text", "")) for p in msg_content if isinstance(p, dict)
+                    )
+                else:
+                    raw_text = str(msg_content)
+                parsed = _extract_json(raw_text)
+                used_model = body.get("model") or model
+                return parsed, f"openrouter:{used_model}"
             except Exception as exc:
-                last_err = f"{model}: {type(exc).__name__}"
+                last_err = f"{model}: invalid JSON ({type(exc).__name__})"
                 continue
 
-            if resp.status_code == 200:
-                try:
-                    body = resp.json()
-                    choices = body.get("choices") or []
-                    if not choices:
-                        last_err = f"{model}: empty choices"
-                        continue
-                    msg_content = (choices[0].get("message") or {}).get("content") or ""
-                    if isinstance(msg_content, list):
-                        raw_text = "".join(
-                            str(p.get("text", "")) for p in msg_content if isinstance(p, dict)
-                        )
-                    else:
-                        raw_text = str(msg_content)
-                    parsed = _extract_json(raw_text)
-                    used_model = body.get("model") or model
-                    return parsed, f"openrouter:{used_model}"
-                except Exception as exc:
-                    last_err = f"{model}: invalid JSON ({type(exc).__name__})"
-                    continue
-
-            last_err = f"{model} {_safe_err_detail(resp)}"
-            logger.warning("OpenRouter vision failed: %s", last_err)
-            if resp.status_code in (401, 402):
-                break
+        last_err = f"{model} {_safe_err_detail(resp)}"
+        logger.warning("OpenRouter vision failed: %s", last_err)
+        if resp.status_code in (401, 402):
+            break
 
     raise EvaluatorUnavailableError(f"OpenRouter ({last_err})")
 
 
 def _run_vision_with_fallback(prompt: str, images: list[tuple[bytes, str]], *, max_tokens: int = 4096) -> tuple[dict[str, Any], str]:
+    deadline = time.time() + 135.0
     errors: list[str] = []
     if _gemini_key():
         try:
-            return _call_gemini_vision(prompt, images, max_tokens=max_tokens)
+            return _call_gemini_vision(prompt, images, max_tokens=max_tokens, deadline=time.time() + 65.0)
         except Exception as exc:
             errors.append(str(exc))
             logger.warning("Gemini failed, trying OpenRouter fallback: %s", exc)
@@ -396,7 +417,7 @@ def _run_vision_with_fallback(prompt: str, images: list[tuple[bytes, str]], *, m
 
     if _openrouter_key():
         try:
-            return _call_openrouter_vision(prompt, images, max_tokens=max_tokens)
+            return _call_openrouter_vision(prompt, images, max_tokens=max_tokens, deadline=deadline)
         except Exception as exc:
             errors.append(str(exc))
             logger.warning("OpenRouter fallback failed: %s", exc)
