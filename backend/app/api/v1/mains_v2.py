@@ -59,7 +59,79 @@ router = APIRouter()
 admin_router = APIRouter(dependencies=[Depends(get_current_admin)])
 
 _MAX_PAGE_BYTES = int(os.getenv("MAINS_MAX_PAGE_BYTES", str(8 * 1024 * 1024)))
+_MAX_PDF_BYTES = int(os.getenv("MAINS_MAX_PDF_BYTES", str(25 * 1024 * 1024)))
 _ALLOWED_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
+_PDF_TYPES = {"application/pdf", "application/x-pdf"}
+
+
+def _expand_upload_to_images(
+    data: bytes,
+    content_type: str,
+    filename: str = "",
+    *,
+    max_pages: int = 35,
+    max_dim: int = 1600,
+) -> list[tuple[bytes, str]]:
+    """Return list of `(image_bytes, mime_type)`. Splits multi-page PDFs into JPEG pages."""
+    ctype = (content_type or "").lower().strip()
+    fname = (filename or "").lower().strip()
+    is_pdf = ctype in _PDF_TYPES or fname.endswith(".pdf") or data[:4] == b"%PDF"
+
+    if not is_pdf:
+        if ctype not in _ALLOWED_TYPES:
+            raise HTTPException(
+                status_code=422,
+                detail="Only JPG, PNG, WEBP images or PDF documents are supported.",
+            )
+        if len(data) > _MAX_PAGE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Image exceeds 8 MB limit. Please compress and retry.",
+            )
+        norm = "image/jpeg" if ctype == "image/jpg" else ctype
+        return [(data, norm)]
+
+    if len(data) > _MAX_PDF_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="PDF exceeds 25 MB limit. Please split or compress the PDF and retry.",
+        )
+
+    try:
+        import io
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(data)
+        total = len(pdf)
+        if total == 0:
+            raise HTTPException(status_code=422, detail="Uploaded PDF has no pages.")
+        pages_out: list[tuple[bytes, str]] = []
+        limit = min(total, max_pages)
+        for idx in range(limit):
+            page = pdf[idx]
+            bitmap = page.render(scale=1.6)
+            pil_img = bitmap.to_pil().convert("RGB")
+            w, h = pil_img.size
+            if w > max_dim or h > max_dim:
+                if w >= h:
+                    nh = max(1, int(round((h * max_dim) / w)))
+                    nw = max_dim
+                else:
+                    nw = max(1, int(round((w * max_dim) / h)))
+                    nh = max_dim
+                pil_img = pil_img.resize((nw, nh))
+            buf = io.BytesIO()
+            pil_img.save(buf, format="JPEG", quality=80, optimize=True)
+            pages_out.append((buf.getvalue(), "image/jpeg"))
+        return pages_out
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("PDF page rendering failed: %s", exc)
+        raise HTTPException(
+            status_code=422,
+            detail="Could not extract pages from this PDF. Please upload a non-encrypted PDF or page images.",
+        )
 _VALID_FEEDBACK_CATEGORIES = {
     "WRONG_Q_SORT",
     "Q_NUMBER_TYPO",
@@ -330,14 +402,15 @@ async def upload_question_page(
     if not q:
         raise HTTPException(status_code=404, detail="Question not found")
 
-    ctype = (image.content_type or "image/jpeg").lower()
-    if ctype not in _ALLOWED_TYPES:
-        raise HTTPException(status_code=422, detail="Only JPG, PNG, or WEBP images are supported.")
     data = await image.read()
     if not data:
-        raise HTTPException(status_code=422, detail="Empty image uploaded.")
-    if len(data) > _MAX_PAGE_BYTES:
-        raise HTTPException(status_code=413, detail="Image exceeds 8 MB limit. Please compress and retry.")
+        raise HTTPException(status_code=422, detail="Empty file uploaded.")
+    expanded = _expand_upload_to_images(
+        data,
+        image.content_type or "",
+        image.filename or "",
+        max_pages=10,
+    )
 
     sub = _get_or_create_submission(
         db,
@@ -352,40 +425,52 @@ async def upload_question_page(
         .scalar()
         or 0
     )
-    order_val = page_order if page_order and page_order > 0 else current_max + 1
-
-    try:
-        backend, key, gdrive_id = store_page_image(
-            data,
-            student_id=current_user.id,
-            assignment_id=assignment_id,
-            page_order=order_val,
-            content_type="image/jpeg" if ctype == "image/jpg" else ctype,
-            student_label=(current_user.full_name or current_user.email.split("@")[0]),
-            assignment_label=a.title,
+    created_pages: list[MainsSubmissionPage] = []
+    for offset, (img_bytes, norm_type) in enumerate(expanded):
+        order_val = (
+            page_order + offset
+            if page_order and page_order > 0
+            else current_max + 1 + offset
         )
-    except StorageNotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-    except StorageBackendError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        try:
+            backend, key, gdrive_id = store_page_image(
+                img_bytes,
+                student_id=current_user.id,
+                assignment_id=assignment_id,
+                page_order=order_val,
+                content_type=norm_type,
+                student_label=(current_user.full_name or current_user.email.split("@")[0]),
+                assignment_label=a.title,
+            )
+        except StorageNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except StorageBackendError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
 
-    page = MainsSubmissionPage(
-        submission_id=sub.id,
-        assignment_id=assignment_id,
-        student_id=current_user.id,
-        page_order=order_val,
-        content_type="image/jpeg" if ctype == "image/jpg" else ctype,
-        size_bytes=len(data),
-        storage_backend=backend,
-        storage_key=key,
-        gdrive_file_id=gdrive_id,
-        ai_suggested_q_number=q.q_number,
-        ai_match_confidence="MANUAL",
-    )
-    db.add(page)
+        page = MainsSubmissionPage(
+            submission_id=sub.id,
+            assignment_id=assignment_id,
+            student_id=current_user.id,
+            page_order=order_val,
+            content_type=norm_type,
+            size_bytes=len(img_bytes),
+            storage_backend=backend,
+            storage_key=key,
+            gdrive_file_id=gdrive_id,
+            ai_suggested_q_number=q.q_number,
+            ai_match_confidence="MANUAL",
+        )
+        db.add(page)
+        db.flush()
+        created_pages.append(page)
+
     db.commit()
-    db.refresh(page)
-    return {"page": _serialize_page(page), "submissionId": sub.id}
+    return {
+        "page": _serialize_page(created_pages[0]),
+        "pages": [_serialize_page(p) for p in created_pages],
+        "uploadedCount": len(created_pages),
+        "submissionId": sub.id,
+    }
 
 
 @router.post("/assignments/{assignment_id}/bulk-pages")
@@ -411,44 +496,52 @@ async def upload_bulk_pages(
     q_by_num = {q.q_number: q for q in a.questions}
     use_medium = medium.upper() if medium.upper() in ("EN", "HI") else "EN"
 
-    for idx, upload in enumerate(images, start=1):
-        ctype = (upload.content_type or "image/jpeg").lower()
-        if ctype not in _ALLOWED_TYPES:
+    page_idx = 0
+    for upload in images:
+        if page_idx >= 35:
+            break
+        raw_data = await upload.read()
+        if not raw_data:
             continue
-        data = await upload.read()
-        if not data or len(data) > _MAX_PAGE_BYTES:
-            continue
-        norm_type = "image/jpeg" if ctype == "image/jpg" else ctype
-        try:
-            backend, key, gdrive_id = store_page_image(
-                data,
-                student_id=current_user.id,
-                assignment_id=assignment_id,
-                page_order=idx,
-                content_type=norm_type,
-                student_label=(current_user.full_name or current_user.email.split("@")[0]),
-                assignment_label=a.title,
-            )
-        except StorageNotConfiguredError as exc:
-            raise HTTPException(status_code=503, detail=str(exc))
-        except StorageBackendError as exc:
-            raise HTTPException(status_code=502, detail=str(exc))
-
-        page = MainsSubmissionPage(
-            submission_id=None,
-            assignment_id=assignment_id,
-            student_id=current_user.id,
-            page_order=idx,
-            content_type=norm_type,
-            size_bytes=len(data),
-            storage_backend=backend,
-            storage_key=key,
-            gdrive_file_id=gdrive_id,
+        remaining = 35 - page_idx
+        expanded = _expand_upload_to_images(
+            raw_data,
+            upload.content_type or "",
+            upload.filename or "",
+            max_pages=remaining,
         )
-        db.add(page)
-        db.flush()
-        saved_pages.append(page)
-        loaded_bytes.append((page.id, data, norm_type))
+        for img_bytes, norm_type in expanded:
+            page_idx += 1
+            try:
+                backend, key, gdrive_id = store_page_image(
+                    img_bytes,
+                    student_id=current_user.id,
+                    assignment_id=assignment_id,
+                    page_order=page_idx,
+                    content_type=norm_type,
+                    student_label=(current_user.full_name or current_user.email.split("@")[0]),
+                    assignment_label=a.title,
+                )
+            except StorageNotConfiguredError as exc:
+                raise HTTPException(status_code=503, detail=str(exc))
+            except StorageBackendError as exc:
+                raise HTTPException(status_code=502, detail=str(exc))
+
+            page = MainsSubmissionPage(
+                submission_id=None,
+                assignment_id=assignment_id,
+                student_id=current_user.id,
+                page_order=page_idx,
+                content_type=norm_type,
+                size_bytes=len(img_bytes),
+                storage_backend=backend,
+                storage_key=key,
+                gdrive_file_id=gdrive_id,
+            )
+            db.add(page)
+            db.flush()
+            saved_pages.append(page)
+            loaded_bytes.append((page.id, img_bytes, norm_type))
 
     sort_status = "skipped"
     sort_error: Optional[str] = None

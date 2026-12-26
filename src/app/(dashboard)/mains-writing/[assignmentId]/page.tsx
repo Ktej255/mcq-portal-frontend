@@ -762,17 +762,17 @@ export default function MainsAssignmentWorkspacePage() {
               <div>
                 <h2 className="flex items-center gap-1.5 text-sm font-bold text-[#1a3a2a]">
                   <Layers className="h-4 w-4 text-[#1d9e75]" />
-                  Bulk Upload All Pages (Auto-Sort by Answer Content)
+                  Bulk Upload All Pages or PDF (Auto-Sort by Answer Content)
                 </h2>
                 <p className="mt-0.5 text-xs text-[#3b5245]">
-                  Dump all sheets in one go (up to 35 pages). Our sorter matches answers by content even if a question number was miswritten—then you confirm below before grading.
+                  Dump all images or a PDF in one go (up to 35 pages; keep a single PDF under ~4 MB or upload photo batches). PDFs split automatically into page images and match to Q1–Q{detail.questions.length} by content—then you confirm below before grading.
                 </p>
               </div>
               <div>
                 <input
                   ref={bulkInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,application/pdf,.pdf"
                   multiple
                   className="hidden"
                   onChange={(e) => {
@@ -791,7 +791,7 @@ export default function MainsAssignmentWorkspacePage() {
                   ) : (
                     <FolderUp className="h-4 w-4" />
                   )}
-                  {bulkUploading ? 'Uploading & Sorting...' : 'Dump All Pages'}
+                  {bulkUploading ? 'Splitting & Sorting...' : 'Dump Pages / PDF'}
                 </button>
               </div>
             </div>
@@ -921,7 +921,7 @@ export default function MainsAssignmentWorkspacePage() {
                       galleryInputRefs.current[q.id] = el;
                     }}
                     type="file"
-                    accept="image/*"
+                    accept="image/*,application/pdf,.pdf"
                     multiple
                     className="hidden"
                     onChange={(e) => {
@@ -945,7 +945,7 @@ export default function MainsAssignmentWorkspacePage() {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#dcd5c7] bg-[#f7f4ee] px-3 py-1.5 text-xs font-semibold text-[#1a3a2a]"
                   >
                     <ImageIcon className="h-3.5 w-3.5" />
-                    Upload Gallery
+                    Upload Gallery / PDF
                   </button>
                   {uploadingKey === `q-${q.id}` && (
                     <span className="inline-flex items-center gap-1 text-xs text-[#5b6961]">
