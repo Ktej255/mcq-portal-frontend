@@ -62,6 +62,14 @@ def supabase_configured() -> bool:
     return bool(_supabase_url() and _supabase_key())
 
 
+def s3_configured() -> bool:
+    return bool(
+        (os.getenv("MEDIA_STORE_S3_BUCKET") or "").strip()
+        and (os.getenv("MEDIA_STORE_S3_ACCESS_KEY_ID") or "").strip()
+        and (os.getenv("MEDIA_STORE_S3_SECRET_ACCESS_KEY") or "").strip()
+    )
+
+
 def gdrive_configured() -> bool:
     return bool(_gdrive_client_id() and _gdrive_client_secret() and _gdrive_refresh_token())
 
@@ -71,7 +79,8 @@ def storage_readiness() -> dict[str, bool]:
     gemini_ok = bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
     openrouter_ok = bool((os.getenv("OPENROUTER_API_KEY") or "").strip())
     return {
-        "supabase_hot_configured": supabase_configured(),
+        "supabase_hot_configured": s3_configured() or supabase_configured(),
+        "s3_hot_configured": s3_configured(),
         "gdrive_cold_configured": gdrive_configured(),
         "gemini_configured": gemini_ok,
         "openrouter_configured": openrouter_ok,
@@ -84,7 +93,41 @@ def _safe_name(value: str, fallback: str = "item") -> str:
 
 
 # ---------------------------------------------------------------------------
-# Supabase Storage (Hot tier)
+# Existing S3-compatible Supabase Storage (MEDIA_STORE_S3_*)
+# ---------------------------------------------------------------------------
+def _s3_client():
+    import boto3
+
+    kwargs = {
+        "region_name": (os.getenv("MEDIA_STORE_S3_REGION") or "ap-northeast-2").strip(),
+        "aws_access_key_id": (os.getenv("MEDIA_STORE_S3_ACCESS_KEY_ID") or "").strip(),
+        "aws_secret_access_key": (os.getenv("MEDIA_STORE_S3_SECRET_ACCESS_KEY") or "").strip(),
+    }
+    ep = (os.getenv("MEDIA_STORE_S3_ENDPOINT_URL") or "").strip()
+    if ep:
+        kwargs["endpoint_url"] = ep
+    return boto3.client("s3", **kwargs)
+
+
+def s3_put(key: str, data: bytes, content_type: str = "image/jpeg") -> str:
+    bucket = (os.getenv("MEDIA_STORE_S3_BUCKET") or "").strip()
+    _s3_client().put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type)
+    return key
+
+
+def s3_get(key: str) -> bytes:
+    bucket = (os.getenv("MEDIA_STORE_S3_BUCKET") or "").strip()
+    obj = _s3_client().get_object(Bucket=bucket, Key=key)
+    return obj["Body"].read()
+
+
+def s3_delete(key: str) -> None:
+    bucket = (os.getenv("MEDIA_STORE_S3_BUCKET") or "").strip()
+    _s3_client().delete_object(Bucket=bucket, Key=key)
+
+
+# ---------------------------------------------------------------------------
+# Supabase Storage (Hot tier REST fallback)
 # ---------------------------------------------------------------------------
 def _supabase_headers(content_type: Optional[str] = None) -> dict[str, str]:
     key = _supabase_key()
@@ -264,6 +307,11 @@ def store_page_image(
     token = uuid.uuid4().hex[:12]
     key = f"u{student_id}/a{assignment_id}/p{page_order:02d}_{token}{ext}"
 
+    if s3_configured():
+        s3_key = f"mains-v2/{key}"
+        s3_put(s3_key, data, content_type=content_type)
+        return "s3", s3_key, None
+
     if supabase_configured():
         supabase_put(key, data, content_type=content_type)
         return "supabase", key, None
@@ -286,6 +334,10 @@ def store_page_image(
 
 
 def fetch_page_image(storage_backend: str, storage_key: str, gdrive_file_id: Optional[str] = None) -> bytes:
+    if storage_backend == "s3":
+        if not s3_configured():
+            raise StorageNotConfiguredError("S3 hot storage credentials missing.")
+        return s3_get(storage_key)
     if storage_backend == "supabase":
         if not supabase_configured():
             raise StorageNotConfiguredError("Supabase Storage credentials missing.")
@@ -298,27 +350,29 @@ def fetch_page_image(storage_backend: str, storage_key: str, gdrive_file_id: Opt
 
 
 def delete_page_image(storage_backend: str, storage_key: str, gdrive_file_id: Optional[str] = None) -> None:
-    if storage_backend == "supabase" and supabase_configured():
+    if storage_backend == "s3" and s3_configured():
+        s3_delete(storage_key)
+    elif storage_backend == "supabase" and supabase_configured():
         supabase_delete(storage_key)
     elif storage_backend == "gdrive" and gdrive_configured() and gdrive_file_id:
         gdrive_delete(gdrive_file_id)
 
 
 def archive_old_pages(db: Session, *, older_than_days: int = 30, limit: int = 50) -> dict[str, int]:
-    """Move hot Supabase pages older than `older_than_days` into 5 TB Google Drive."""
+    """Move hot Supabase/S3 pages older than `older_than_days` into 5 TB Google Drive."""
     from app.core.mains_v2.models import MainsAssignment, MainsSubmissionPage
     from app.models.domain import User
 
-    if not supabase_configured() or not gdrive_configured():
+    if not (s3_configured() or supabase_configured()) or not gdrive_configured():
         raise StorageNotConfiguredError(
-            "Both Supabase Storage and Google Drive credentials are required to run archival."
+            "Both hot storage (Supabase S3/REST) and Google Drive credentials are required to run archival."
         )
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
     pages = (
         db.query(MainsSubmissionPage)
         .filter(
-            MainsSubmissionPage.storage_backend == "supabase",
+            MainsSubmissionPage.storage_backend.in_(["s3", "supabase"]),
             MainsSubmissionPage.uploaded_at < cutoff,
         )
         .order_by(MainsSubmissionPage.uploaded_at.asc())
@@ -330,7 +384,8 @@ def archive_old_pages(db: Session, *, older_than_days: int = 30, limit: int = 50
     failed = 0
     for page in pages:
         try:
-            data = supabase_get(page.storage_key)
+            old_backend = page.storage_backend
+            data = s3_get(page.storage_key) if old_backend == "s3" else supabase_get(page.storage_key)
             user = db.query(User).filter(User.id == page.student_id).first()
             assignment = db.query(MainsAssignment).filter(MainsAssignment.id == page.assignment_id).first()
             month = page.uploaded_at.strftime("%Y-%m")
@@ -347,7 +402,10 @@ def archive_old_pages(db: Session, *, older_than_days: int = 30, limit: int = 50
             page.storage_backend = "gdrive"
             page.archived_at = datetime.now(timezone.utc)
             db.commit()
-            supabase_delete(page.storage_key)
+            if old_backend == "s3":
+                s3_delete(page.storage_key)
+            else:
+                supabase_delete(page.storage_key)
             moved += 1
         except Exception as exc:
             db.rollback()

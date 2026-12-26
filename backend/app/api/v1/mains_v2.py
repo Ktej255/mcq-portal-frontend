@@ -890,7 +890,7 @@ def get_mains_progress(
 @admin_router.get("/readiness")
 def admin_mains_readiness(db: Session = Depends(get_db)):
     r = storage_readiness()
-    hot_pages = db.query(func.count(MainsSubmissionPage.id)).filter(MainsSubmissionPage.storage_backend == "supabase").scalar() or 0
+    hot_pages = db.query(func.count(MainsSubmissionPage.id)).filter(MainsSubmissionPage.storage_backend.in_(["s3", "supabase"])).scalar() or 0
     cold_pages = db.query(func.count(MainsSubmissionPage.id)).filter(MainsSubmissionPage.storage_backend == "gdrive").scalar() or 0
     open_feedback = db.query(func.count(MainsFeedbackEvent.id)).filter(MainsFeedbackEvent.resolved.is_(False)).scalar() or 0
     return {
