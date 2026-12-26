@@ -13,6 +13,7 @@ import {
   Eye,
   FileInput,
   FileSearch,
+  FileSignature,
   FolderTree,
   Gauge,
   GitBranch,
@@ -117,7 +118,7 @@ export function subjectNavItemsFor(
   return [...lockedSubjectNavItems, ...fromApi.filter((item) => !known.has(item.href))];
 }
 
-/** Navigation shown to students (Journey + Prelims MCQs + Results + My Mistakes + Phase 2 Mains). */
+/** Navigation shown to students (Journey + Prelims MCQs + Results + My Mistakes + Mains). */
 export const studentNavSections: StudentNavSection[] = [
   {
     label: "Prelims 2027",
@@ -149,11 +150,11 @@ export const studentNavSections: StudentNavSection[] = [
         match: (pathname) => pathname.startsWith("/mistakes"),
       },
       {
-        name: "Mains (Phase 2)",
-        href: "/upsc/answer-upload",
-        icon: UploadCloud,
-        locked: true,
-        match: (pathname) => pathname.startsWith("/upsc/answer-upload"),
+        name: "Mains Writing",
+        href: "/mains",
+        icon: FileSignature,
+        match: (pathname) =>
+          pathname.startsWith("/mains") || pathname.startsWith("/upsc/answer-upload"),
       },
     ],
   },
@@ -192,6 +193,7 @@ export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
 
 export const adminNavItems: StudentNavItem[] = [
   { name: "Student Monitor", href: "/admin/students", icon: Eye },
+  { name: "Mains Console", href: "/admin/mains", icon: FileSignature },
   { name: "Completion Matrix", href: "/admin/completion", icon: CheckSquare },
   { name: "Paper Generator", href: "/admin/generator", icon: Sparkles },
   { name: "Weekly Plans", href: "/admin/weekly-plans", icon: CalendarPlus },
