@@ -242,37 +242,61 @@ export const mainsService = {
     assignmentId: number,
     questionId: number,
     file: File,
-    medium: string
-  ): Promise<{ page: MainsPage; submissionId: number }> => {
+    medium: string,
+    onProgress?: (pct: number, phase: 'compressing' | 'uploading' | 'processing') => void
+  ): Promise<{ page?: MainsPage; pages?: MainsPage[]; uploadedCount?: number; submissionId: number }> => {
+    onProgress?.(5, 'compressing');
     const compressed = await compressAnswerImage(file);
     const form = new FormData();
     form.append('image', compressed);
     form.append('medium', medium);
+    onProgress?.(12, 'uploading');
     const { data } = await apiClient.post(
       `mains/assignments/${assignmentId}/questions/${questionId}/pages`,
       form,
-      { headers: { 'Content-Type': 'multipart/form-data' } }
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (evt) => {
+          if (evt.total && evt.total > 0) {
+            const pct = Math.min(95, Math.round((evt.loaded / evt.total) * 100));
+            onProgress?.(Math.max(12, pct), pct >= 95 ? 'processing' : 'uploading');
+          }
+        },
+      }
     );
+    onProgress?.(100, 'processing');
     return data;
   },
   uploadBulkPages: async (
     assignmentId: number,
     files: File[],
     autoSort: boolean,
-    medium: string
+    medium: string,
+    onProgress?: (pct: number, phase: 'compressing' | 'uploading' | 'processing') => void
   ): Promise<{ uploadedCount: number; sortStatus: string; sortError: string | null; pages: MainsPage[] }> => {
     const form = new FormData();
-    for (const f of files) {
-      const compressed = await compressAnswerImage(f);
+    onProgress?.(4, 'compressing');
+    for (let i = 0; i < files.length; i++) {
+      const compressed = await compressAnswerImage(files[i]);
       form.append('images', compressed);
+      onProgress?.(Math.round(((i + 1) / files.length) * 15), 'compressing');
     }
     form.append('auto_sort', String(autoSort));
     form.append('medium', medium);
     const { data } = await apiClient.post(
       `mains/assignments/${assignmentId}/bulk-pages`,
       form,
-      { headers: { 'Content-Type': 'multipart/form-data' } }
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (evt) => {
+          if (evt.total && evt.total > 0) {
+            const pct = 15 + Math.round((evt.loaded / evt.total) * 75);
+            onProgress?.(Math.min(92, pct), pct >= 90 ? 'processing' : 'uploading');
+          }
+        },
+      }
     );
+    onProgress?.(100, 'processing');
     return data;
   },
   reassignPage: async (

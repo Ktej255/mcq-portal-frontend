@@ -549,8 +549,13 @@ export default function MainsAssignmentWorkspacePage() {
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [medium, setMedium] = useState<'EN' | 'HI'>('EN');
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+  const [uploadPct, setUploadPct] = useState<number>(0);
+  const [uploadPhase, setUploadPhase] = useState<'compressing' | 'uploading' | 'processing'>('compressing');
   const [evaluatingQid, setEvaluatingQid] = useState<number | null>(null);
+  const [evalElapsed, setEvalElapsed] = useState<number>(0);
   const [bulkUploading, setBulkUploading] = useState(false);
+  const [bulkPct, setBulkPct] = useState<number>(0);
+  const [bulkPhase, setBulkPhase] = useState<'compressing' | 'uploading' | 'processing'>('compressing');
 
   // Simple optional per-question timer
   const [timerQid, setTimerQid] = useState<number | null>(null);
@@ -602,16 +607,33 @@ export default function MainsAssignmentWorkspacePage() {
     return () => window.clearInterval(id);
   }, [timerQid]);
 
+  useEffect(() => {
+    if (evaluatingQid === null) return;
+    const start = Date.now();
+    const id = window.setInterval(() => {
+      setEvalElapsed(Math.floor((Date.now() - start) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [evaluatingQid]);
+
   const handleQuestionFiles = async (q: MainsQuestion, files: FileList | null) => {
     if (!files || files.length === 0 || !detail) return;
     setUploadingKey(`q-${q.id}`);
+    setUploadPct(4);
+    setUploadPhase('compressing');
     setActionMsg(null);
     try {
-      for (const file of Array.from(files)) {
-        await mainsService.uploadQuestionPage(detail.id, q.id, file, medium);
+      const list = Array.from(files);
+      for (let i = 0; i < list.length; i++) {
+        await mainsService.uploadQuestionPage(detail.id, q.id, list[i], medium, (pct, phase) => {
+          const overall = Math.round(((i + pct / 100) / list.length) * 100);
+          setUploadPct(overall);
+          setUploadPhase(phase);
+        });
       }
+      setUploadPct(100);
       await load();
-      setActionMsg(`Uploaded ${files.length} page(s) to Q${q.qNumber}. Tap Camera again to add another page.`);
+      setActionMsg(`Uploaded ${files.length} file(s) to Q${q.qNumber}. Tap Camera again to add another page.`);
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
@@ -619,15 +641,28 @@ export default function MainsAssignmentWorkspacePage() {
       setActionMsg(msg);
     } finally {
       setUploadingKey(null);
+      setUploadPct(0);
     }
   };
 
   const handleBulkUpload = async (files: FileList | null) => {
     if (!files || files.length === 0 || !detail) return;
     setBulkUploading(true);
+    setBulkPct(4);
+    setBulkPhase('compressing');
     setActionMsg('Compressing, uploading, and auto-sorting pages by answer content...');
     try {
-      const res = await mainsService.uploadBulkPages(detail.id, Array.from(files), true, medium);
+      const res = await mainsService.uploadBulkPages(
+        detail.id,
+        Array.from(files),
+        true,
+        medium,
+        (pct, phase) => {
+          setBulkPct(pct);
+          setBulkPhase(phase);
+        }
+      );
+      setBulkPct(100);
       await load();
       if (res.sortError) {
         setActionMsg(`Uploaded ${res.uploadedCount} page(s). ${res.sortError}`);
@@ -643,6 +678,7 @@ export default function MainsAssignmentWorkspacePage() {
       setActionMsg(msg);
     } finally {
       setBulkUploading(false);
+      setBulkPct(0);
     }
   };
 
@@ -666,6 +702,7 @@ export default function MainsAssignmentWorkspacePage() {
 
   const handleSubmit = async (q: MainsQuestion, ocrOverrideText?: string) => {
     if (!detail) return;
+    setEvalElapsed(0);
     setEvaluatingQid(q.id);
     setActionMsg(null);
     try {
@@ -691,6 +728,7 @@ export default function MainsAssignmentWorkspacePage() {
   };
 
   const handleRetry = async (submissionId: number, qid: number) => {
+    setEvalElapsed(0);
     setEvaluatingQid(qid);
     try {
       await mainsService.retrySubmission(submissionId);
@@ -795,6 +833,26 @@ export default function MainsAssignmentWorkspacePage() {
                 </button>
               </div>
             </div>
+            {bulkUploading && (
+              <div className="mt-3 rounded-lg border border-[#cde5d7] bg-white p-3">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#1a3a2a]">
+                  <span>
+                    {bulkPhase === 'compressing'
+                      ? 'Optimizing pages for fast upload...'
+                      : bulkPhase === 'uploading'
+                      ? 'Uploading pages to secure storage...'
+                      : 'Splitting PDF & sorting pages to Q1–Q' + detail.questions.length + '...'}
+                  </span>
+                  <span>{bulkPct}%</span>
+                </div>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#e6efe9]">
+                  <div
+                    className="h-2 rounded-full bg-[#1d9e75] transition-all duration-300"
+                    style={{ width: `${Math.max(5, bulkPct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -948,10 +1006,25 @@ export default function MainsAssignmentWorkspacePage() {
                     Upload Gallery / PDF
                   </button>
                   {uploadingKey === `q-${q.id}` && (
-                    <span className="inline-flex items-center gap-1 text-xs text-[#5b6961]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Compressing &amp; uploading...
-                    </span>
+                    <div className="mt-2 w-full rounded-lg border border-[#d6e7de] bg-[#fcf9f2] p-2.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#1a3a2a]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1d9e75]" />
+                          {uploadPhase === 'compressing'
+                            ? 'Optimizing image...'
+                            : uploadPhase === 'uploading'
+                            ? 'Uploading to secure storage...'
+                            : 'Splitting PDF & saving pages...'}
+                        </span>
+                        <span>{uploadPct}%</span>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#e6efe9]">
+                        <div
+                          className="h-2 rounded-full bg-[#1d9e75] transition-all duration-300"
+                          style={{ width: `${Math.max(5, uploadPct)}%` }}
+                        />
+                      </div>
+                    </div>
                   )}
 
                   {pages.length > 0 && (
@@ -1029,8 +1102,64 @@ export default function MainsAssignmentWorkspacePage() {
                   </div>
                 )}
 
+                {/* Animated Evaluation Progress Card */}
+                {isEvaluating && (
+                  <div className="mt-4 rounded-xl border border-[#cde5d7] bg-[#eef6f1] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-bold text-[#1a3a2a]">
+                        <Loader2 className="h-4 w-4 animate-spin text-[#1d9e75]" />
+                        Evaluating Your Answer...
+                      </div>
+                      <span className="rounded-full border border-[#cde5d7] bg-white px-2.5 py-0.5 text-xs font-semibold text-[#1a3a2a]">
+                        {evalElapsed}s elapsed
+                      </span>
+                    </div>
+                    <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white">
+                      <div
+                        className="h-2 rounded-full bg-[#1d9e75] transition-all duration-700"
+                        style={{ width: `${Math.min(92, 12 + evalElapsed * 2.4)}%` }}
+                      />
+                    </div>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      {[
+                        { label: 'Reading uploaded page image(s)', at: 0 },
+                        { label: 'Checking handwriting & diagrams', at: 5 },
+                        { label: 'Comparing with UPSC rubric & model answer', at: 12 },
+                        { label: 'Building 6-block report & margin notes', at: 20 },
+                      ].map((stage, idx) => {
+                        const done = evalElapsed >= stage.at + 6;
+                        const activeStage = evalElapsed >= stage.at && !done;
+                        return (
+                          <div
+                            key={idx}
+                            className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                              done
+                                ? 'border-[#cde5d7] bg-white text-[#1a3a2a]'
+                                : activeStage
+                                ? 'border-[#1d9e75] bg-white text-[#13251d]'
+                                : 'border-[#d6e7de] bg-[#f7faf8] text-[#6a7770]'
+                            }`}
+                          >
+                            {done ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#1d9e75]" />
+                            ) : activeStage ? (
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#1d9e75]" />
+                            ) : (
+                              <span className="h-3 w-3 shrink-0 rounded-full border border-[#a8b8af]" />
+                            )}
+                            <span>{stage.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-2.5 text-[11px] text-[#3b5245]">
+                      Estimated progress stages while the AI reviews your sheets (typically 15–45s on free tier). Please keep this tab open.
+                    </p>
+                  </div>
+                )}
+
                 {/* Queued / Retry Notice */}
-                {sub && sub.status === 'NEEDS_RETRY' && (
+                {!isEvaluating && sub && sub.status === 'NEEDS_RETRY' && (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
                     <span>{sub.errorMessage || 'Pages saved safely. Click Retry to evaluate.'}</span>
                     <button
