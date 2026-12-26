@@ -12,6 +12,7 @@ export interface TestMetadata {
   canStart?: boolean;
   isLocked?: boolean;
   scheduledOpenAt?: string | null;
+  createdAt?: string | null;
   subject: string;
   medium?: 'EN' | 'HI' | 'BILINGUAL' | string;
   userPreferredMedium?: 'EN' | 'HI' | string;

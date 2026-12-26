@@ -181,18 +181,10 @@ function ExamInterface() {
               if (cancelled) return;
               const status = httpStatusOf(stateErr);
               if (status === 404 || status === 403) {
-                // Stale or another user's attemptId (e.g. /exam/1?attemptId=5) on an ALLOWED test:
-                // Seamlessly start or resume THIS student's own attempt — zero refresh, zero error screen!
-                const ownAttempt = await examService.startSimulation(testIdStr);
-                if (cancelled) return;
-                if (ownAttempt.attemptId && ownAttempt.attemptId !== attemptId) {
-                  redirected = true;
-                  router.replace(
-                    `/exam/${encodeURIComponent(testIdStr)}?attemptId=${encodeURIComponent(ownAttempt.attemptId)}`
-                  );
-                  return;
-                }
+                // Stale or another user's attemptId (e.g. /exam/1?attemptId=5):
+                // Send straight to Assigned MCQs so the student never accidentally restarts Week 1.
                 redirected = true;
+                toast.info('Opened your Assigned MCQ Tests.');
                 router.replace('/simulation/lobby');
                 return;
               }

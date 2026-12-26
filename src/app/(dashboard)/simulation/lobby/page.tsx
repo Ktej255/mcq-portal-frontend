@@ -6,7 +6,9 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
+  Folder,
   BarChart3,
   BookOpen,
   CalendarClock,
@@ -33,6 +35,43 @@ export default function SimulationLobby() {
 }
 
 type TestLane = 'SECTIONAL' | 'SATURDAY';
+
+const NEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const SEEN_NEW_STORAGE_KEY = 'upsc_seen_new_tests_v1';
+
+function isFreshTest(test: TestMetadata, nowMs: number): boolean {
+  if ((test.submittedCount ?? 0) > 0 || test.statusBadge === 'ATTEMPTED') return false;
+  if (!test.createdAt) return false;
+  const createdMs = new Date(test.createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs <= NEW_WINDOW_MS;
+}
+
+function readSeenNewIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SEEN_NEW_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSeenNewIds(ids: string[]): void {
+  try {
+    window.localStorage.setItem(SEEN_NEW_STORAGE_KEY, JSON.stringify(Array.from(new Set(ids))));
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
+function folderLabel(subject: string): string {
+  const s = (subject || 'General').trim();
+  if (s === 'Indian Economy') return 'Economy';
+  if (s === 'Physical Geography') return 'Geography';
+  return s;
+}
 
 function formatIst(iso: string): string {
   try {
@@ -98,6 +137,8 @@ function SimulationLobbyContent() {
   const [startingTestId, setStartingTestId] = useState<string | null>(null);
   const [lockedModalTest, setLockedModalTest] = useState<TestMetadata | null>(null);
   const [summaryModalTest, setSummaryModalTest] = useState<TestMetadata | null>(null);
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [newTestsModal, setNewTestsModal] = useState<TestMetadata[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const requestRef = useRef(0);
 
@@ -124,15 +165,28 @@ function SimulationLobbyContent() {
           .filter((t) => Boolean(t.scheduledOpenAt) && new Date(t.scheduledOpenAt as string).getTime() > Date.now())
           .sort((a, b) => new Date(a.scheduledOpenAt as string).getTime() - new Date(b.scheduledOpenAt as string).getTime())[0];
 
+        let openedLockedPopup = false;
         if (upcoming && upcoming.scheduledOpenAt && upcoming.isLocked) {
           const seenKey = `upsc_sat_popup_${upcoming.id}_${upcoming.scheduledOpenAt}`;
           try {
             if (!window.sessionStorage.getItem(seenKey)) {
               window.sessionStorage.setItem(seenKey, '1');
               setLockedModalTest(upcoming);
+              openedLockedPopup = true;
             }
           } catch {
             // sessionStorage unavailable; skip auto popup gracefully
+          }
+        }
+
+        if (!openedLockedPopup) {
+          const nowTs = Date.now();
+          const seenIds = readSeenNewIds();
+          const unseenFresh = availableTests
+            .filter((t) => !t.isLocked && isFreshTest(t, nowTs) && !seenIds.includes(t.id))
+            .sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
+          if (unseenFresh.length > 0) {
+            setNewTestsModal(unseenFresh);
           }
         }
       })
@@ -183,7 +237,45 @@ function SimulationLobbyContent() {
     };
   }, [tests, nowMs]);
 
-  const visibleTests = activeLane === 'SECTIONAL' ? sectionalTests : saturdayTests;
+  const laneTests = activeLane === 'SECTIONAL' ? sectionalTests : saturdayTests;
+
+  const subjectFolders = useMemo(() => {
+    const map = new Map<string, { subject: string; label: string; count: number; attempted: number; newCount: number }>();
+    for (const t of laneTests) {
+      const key = (t.subject || 'General').trim();
+      const entry = map.get(key) ?? {
+        subject: key,
+        label: folderLabel(key),
+        count: 0,
+        attempted: 0,
+        newCount: 0,
+      };
+      entry.count += 1;
+      if ((t.submittedCount ?? 0) > 0 || t.statusBadge === 'ATTEMPTED') entry.attempted += 1;
+      if (isFreshTest(t, nowMs)) entry.newCount += 1;
+      map.set(key, entry);
+    }
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [laneTests, nowMs]);
+
+  const activeFolder = selectedFolder && subjectFolders.some((f) => f.subject === selectedFolder) ? selectedFolder : null;
+  const visibleTests = activeFolder ? laneTests.filter((t) => (t.subject || 'General').trim() === activeFolder) : laneTests;
+
+  const dismissNewPopup = (idsToMark?: string[]) => {
+    const existing = readSeenNewIds();
+    const mark = idsToMark ?? newTestsModal.map((t) => t.id);
+    saveSeenNewIds([...existing, ...mark]);
+    setNewTestsModal([]);
+  };
+
+  const openTestFromPopup = (test: TestMetadata) => {
+    const lane: TestLane = (test.testType ?? (test.title.toLowerCase().includes('sectional') ? 'SECTIONAL' : 'SATURDAY')).toUpperCase() === 'SECTIONAL'
+      ? 'SECTIONAL'
+      : 'SATURDAY';
+    setActiveLane(lane);
+    setSelectedFolder((test.subject || 'General').trim());
+    dismissNewPopup();
+  };
 
   const handleCardAction = async (test: TestMetadata) => {
     if (test.isLocked && test.scheduledOpenAt) {
@@ -299,7 +391,7 @@ function SimulationLobbyContent() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setActiveLane('SECTIONAL')}
+            onClick={() => { setActiveLane('SECTIONAL'); setSelectedFolder(null); }}
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold border transition-colors ${
               activeLane === 'SECTIONAL'
                 ? 'bg-[#1a3a2a] text-white border-[#1a3a2a]'
@@ -319,7 +411,7 @@ function SimulationLobbyContent() {
 
           <button
             type="button"
-            onClick={() => setActiveLane('SATURDAY')}
+            onClick={() => { setActiveLane('SATURDAY'); setSelectedFolder(null); }}
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold border transition-colors ${
               activeLane === 'SATURDAY'
                 ? 'bg-[#1a3a2a] text-white border-[#1a3a2a]'
@@ -345,6 +437,61 @@ function SimulationLobbyContent() {
           </Button>
         </Link>
       </div>
+
+      {/* Subject Folder Picker (groups Sectional & Saturday tests by subject automatically) */}
+      {!loading && !loadError && subjectFolders.length > 0 && !activeFolder && (
+        <div className="space-y-3">
+          <p className="text-[11px] font-black uppercase tracking-[0.16em] text-[#5b665f]">
+            {activeLane === 'SECTIONAL' ? 'Sectional Test Folders' : 'Saturday Test Folders'} · Choose a subject
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {subjectFolders.map((folder) => (
+              <button
+                key={folder.subject}
+                type="button"
+                onClick={() => setSelectedFolder(folder.subject)}
+                className="group relative flex items-center justify-between gap-3 rounded-2xl border border-[#e2ddd1] bg-white p-4 text-left transition-colors hover:border-[#1a3a2a] hover:bg-[#fcfaf5]"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#eef5f1] border border-[#cfe3d8] text-[#1a3a2a]">
+                    <Folder className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-base font-black text-[#13251d]">{folder.label}</span>
+                      {folder.newCount > 0 && (
+                        <span className="shrink-0 rounded-full bg-emerald-600 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white">
+                          {folder.newCount} New
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs font-semibold text-[#5b665f] tabular-nums">
+                      {folder.count} {folder.count === 1 ? 'paper' : 'papers'} · {folder.attempted}/{folder.count} attempted
+                    </p>
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 shrink-0 text-[#5b665f] group-hover:text-[#1a3a2a]" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!loading && !loadError && activeFolder && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#cfe3d8] bg-[#eef5f1] px-4 py-2.5">
+          <button
+            type="button"
+            onClick={() => setSelectedFolder(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-black text-[#1a3a2a] hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            All {activeLane === 'SECTIONAL' ? 'Sectional' : 'Saturday'} Folders
+          </button>
+          <span className="text-xs font-black text-[#13251d]">
+            {folderLabel(activeFolder)} ({visibleTests.length})
+          </span>
+        </div>
+      )}
 
       {startError && (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">
@@ -385,7 +532,7 @@ function SimulationLobbyContent() {
             Check the other tab or revisit once your next weekly test is published.
           </p>
         </div>
-      ) : (
+      ) : !activeFolder && subjectFolders.length > 0 ? null : (
         <div className="grid gap-4 md:grid-cols-2">
           {visibleTests.map((test) => {
             const isLocked = Boolean(test.isLocked);
@@ -428,6 +575,12 @@ function SimulationLobbyContent() {
                       ) : (
                         <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider border bg-[#f4f1ea] text-[#4a564f] border-[#d8d1c2]">
                           Not Attempted Yet
+                        </span>
+                      )}
+
+                      {isFreshTest(test, nowMs) && (
+                        <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">
+                          New
                         </span>
                       )}
 
@@ -661,6 +814,90 @@ function SimulationLobbyContent() {
                   See All Mistakes in One Place
                 </Button>
               </Link>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* One-time popup when newly uploaded / updated papers exist */}
+      {newTestsModal.length > 0 && !lockedModalTest && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-tests-modal-title"
+          className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 p-4"
+          onClick={() => dismissNewPopup()}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[#e2ddd1] bg-white p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-100 border border-emerald-300 text-emerald-900">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => dismissNewPopup()}
+                className="rounded-lg p-1.5 text-[#5b665f] hover:bg-[#f8f6f1]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-[11px] font-black uppercase tracking-widest text-emerald-800">
+                New Question Paper Added
+              </p>
+              <h2 id="new-tests-modal-title" className="text-xl font-black text-[#13251d]">
+                {newTestsModal.length === 1
+                  ? '1 new test is ready for you'
+                  : `${newTestsModal.length} new tests are ready for you`}
+              </h2>
+            </div>
+
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {newTestsModal.slice(0, 4).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => openTestFromPopup(t)}
+                  className="w-full rounded-xl border border-[#cfe3d8] bg-[#eef5f1] p-3 text-left transition-colors hover:border-[#1a3a2a]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#1d9e75]">
+                      {folderLabel(t.subject)} · {(t.testType ?? 'SECTIONAL').toUpperCase()}
+                    </span>
+                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[9px] font-black uppercase text-white">
+                      New
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm font-black text-[#13251d] leading-snug">{t.title}</p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-[#4a564f]">
+                    {t.totalQuestions ?? 0} Questions · {t.durationMinutes} min · Click to open folder
+                  </p>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button
+                type="button"
+                onClick={() => openTestFromPopup(newTestsModal[0])}
+                className="flex-1 h-11 rounded-xl bg-[#1a3a2a] hover:bg-[#10291d] text-white font-bold"
+              >
+                Open Latest Paper
+                <ArrowRight className="w-4 h-4 ml-1.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => dismissNewPopup()}
+                className="h-11 rounded-xl border-[#d8d1c2] font-bold"
+              >
+                Got It
+              </Button>
             </div>
           </div>
         </div>

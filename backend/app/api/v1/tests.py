@@ -182,6 +182,10 @@ def get_available_tests(
             "canStart": total_questions > 0 and not is_locked,
             "isLocked": is_locked,
             "scheduledOpenAt": scheduled_open_at.isoformat() if scheduled_open_at else None,
+            "createdAt": (
+                (test.created_at.replace(tzinfo=timezone.utc) if test.created_at.tzinfo is None else test.created_at).isoformat()
+                if test.created_at else None
+            ),
             "subject": test.subject.name if test.subject else "General",
             "medium": getattr(test, "medium", "EN"),
             "userPreferredMedium": pref_medium,
