@@ -351,6 +351,7 @@ def get_mains_assignment_detail(
         .all()
     )
 
+    pref_medium = "HI" if str(getattr(current_user, "preferred_medium", "EN") or "EN").strip().upper() == "HI" else "EN"
     return {
         "id": a.id,
         "title": a.title,
@@ -358,6 +359,7 @@ def get_mains_assignment_detail(
         "subject": a.subject,
         "gsPaper": a.gs_paper,
         "medium": a.medium,
+        "preferredMedium": pref_medium,
         "scheduledDate": a.scheduled_date.isoformat() if a.scheduled_date else None,
         "questions": [
             {

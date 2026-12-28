@@ -571,7 +571,7 @@ export default function MainsAssignmentWorkspacePage() {
       setError(null);
       const data = await mainsService.getAssignmentDetail(assignmentId);
       setDetail(data);
-      if (data.medium === 'HI') setMedium('HI');
+      if (data.preferredMedium === 'HI' || data.medium === 'HI') setMedium('HI');
     } catch {
       setError('Could not load this Mains paper.');
     } finally {
@@ -588,7 +588,7 @@ export default function MainsAssignmentWorkspacePage() {
         if (!active) return;
         setError(null);
         setDetail(data);
-        if (data.medium === 'HI') setMedium('HI');
+        if (data.preferredMedium === 'HI' || data.medium === 'HI') setMedium('HI');
       })
       .catch(() => {
         if (active) setError('Could not load this Mains paper.');

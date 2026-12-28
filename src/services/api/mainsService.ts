@@ -18,6 +18,7 @@ export interface MainsAssignmentSummary {
   subject: string;
   gsPaper: string;
   medium: string;
+  preferredMedium?: 'EN' | 'HI';
   scheduledDate: string | null;
   status: string;
   totalQuestions: number;
@@ -153,6 +154,7 @@ export interface MainsAssignmentDetail {
   subject: string;
   gsPaper: string;
   medium: string;
+  preferredMedium?: 'EN' | 'HI';
   scheduledDate: string | null;
   questions: MainsQuestion[];
   unassignedPages: MainsPage[];
