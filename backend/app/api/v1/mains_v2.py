@@ -714,7 +714,11 @@ def stream_page_image(
         raise HTTPException(status_code=503, detail=str(exc))
     except StorageBackendError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    return Response(content=data, media_type=page.content_type or "image/jpeg")
+    return Response(
+        content=data,
+        media_type=page.content_type or "image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 class SubmitQuestionIn(BaseModel):
@@ -740,10 +744,13 @@ def _execute_evaluation(
     if not pages:
         raise HTTPException(status_code=422, detail="Upload at least one page image before submitting.")
 
-    images: list[tuple[bytes, str]] = []
-    for p in pages:
-        raw = fetch_page_image(p.storage_backend, p.storage_key, p.gdrive_file_id)
-        images.append((raw, p.content_type or "image/jpeg"))
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _dl(p: MainsSubmissionPage) -> tuple[bytes, str]:
+        return fetch_page_image(p.storage_backend, p.storage_key, p.gdrive_file_id), (p.content_type or "image/jpeg")
+
+    with ThreadPoolExecutor(max_workers=min(6, len(pages))) as ex:
+        images = list(ex.map(_dl, pages))
 
     q_text = q.question_text_hi if (sub.medium == "HI" and q.question_text_hi) else q.question_text_en
     model_ans = q.model_answer_hi if (sub.medium == "HI" and q.model_answer_hi) else q.model_answer_en

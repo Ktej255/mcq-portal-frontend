@@ -32,10 +32,10 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-EVAL_PROMPT_VERSION = "v1.1"
+EVAL_PROMPT_VERSION = "v1.2"
 _DEFAULT_GEMINI_CANDIDATES = [
-    "gemini-flash-latest",
     "gemini-flash-lite-latest",
+    "gemini-flash-latest",
     "gemini-3.5-flash",
     "gemini-3.0-flash",
     "gemini-3.8-flash",
@@ -49,9 +49,10 @@ _DEFAULT_OPENROUTER_VISION_MODELS = [
     "openrouter/free",
 ]
 
-# Simple process-local cache (1 hour) so we don't list models on every grading call
+# Simple process-local caches so we don't list models or retry slow ones on every call
 _GEMINI_MODELS_CACHE: tuple[float, list[str]] = (0.0, [])
 _OR_MODELS_CACHE: tuple[float, list[str]] = (0.0, [])
+_LAST_GOOD_GEMINI_MODEL: Optional[str] = None
 
 
 class EvaluatorUnavailableError(RuntimeError):
@@ -162,8 +163,9 @@ def _discover_gemini_models(key: str) -> list[str]:
                 low = name.lower()
                 if "flash" in low and not any(x in low for x in ("tts", "audio", "image", "embedding", "live", "thinking-exp")):
                     discovered.append(name)
-            # Put live rolling aliases first (skip deprecated 2.5 models unavailable to new keys)
-            preferred = [n for n in ("gemini-flash-latest", "gemini-flash-lite-latest") if n in discovered]
+            # Put proven fast alias first (4/4 live evals succeeded on gemini-flash-lite-latest;
+            # gemini-flash-latest frequently stalled past 30-60s).
+            preferred = [n for n in ("gemini-flash-lite-latest", "gemini-flash-latest") if n in discovered]
             skip_legacy = {"gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite"}
             others = sorted(
                 [n for n in discovered if n not in preferred and n not in skip_legacy],
@@ -263,8 +265,13 @@ def _call_gemini_vision(
     if not key:
         raise EvaluatorUnavailableError("Gemini API key not configured.")
 
-    compact_imgs = _downscale_images(images, max_dim=1150, quality=74) if len(images) >= 3 else images
+    compact_imgs = _downscale_images(images, max_dim=1050, quality=72) if len(images) >= 2 else images
     candidates = _discover_gemini_models(key)
+    global _LAST_GOOD_GEMINI_MODEL
+    if _LAST_GOOD_GEMINI_MODEL and _LAST_GOOD_GEMINI_MODEL in candidates:
+        candidates = [_LAST_GOOD_GEMINI_MODEL] + [m for m in candidates if m != _LAST_GOOD_GEMINI_MODEL]
+    elif _LAST_GOOD_GEMINI_MODEL:
+        candidates = [_LAST_GOOD_GEMINI_MODEL] + candidates
     parts: list[dict[str, Any]] = [{"text": prompt}]
     for data, mime in compact_imgs:
         parts.append({
@@ -284,12 +291,12 @@ def _call_gemini_vision(
     }
 
     last_err = "no candidate succeeded"
-    for model in candidates[:6]:
-        remaining = (deadline - time.time()) if deadline else 55.0
-        if remaining < 8.0:
+    for model in candidates[:5]:
+        remaining = (deadline - time.time()) if deadline else 28.0
+        if remaining < 6.0:
             last_err = f"{last_err}; deadline reached"
             break
-        per_timeout = min(60.0 if "latest" in model else 35.0, remaining)
+        per_timeout = min(28.0 if "lite" in model else 24.0, remaining)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         try:
             with httpx.Client(timeout=per_timeout) as client:
@@ -311,6 +318,7 @@ def _call_gemini_vision(
                 continue
             text_parts = (cands[0].get("content") or {}).get("parts") or []
             raw_text = "".join(p.get("text", "") for p in text_parts if isinstance(p, dict))
+            _LAST_GOOD_GEMINI_MODEL = model
             return _extract_json(raw_text), f"gemini:{model}"
 
         last_err = f"{model} {_safe_err_detail(resp)}"
@@ -406,11 +414,11 @@ def _call_openrouter_vision(
 
 
 def _run_vision_with_fallback(prompt: str, images: list[tuple[bytes, str]], *, max_tokens: int = 4096) -> tuple[dict[str, Any], str]:
-    deadline = time.time() + 160.0
+    deadline = time.time() + 120.0
     errors: list[str] = []
     if _gemini_key():
         try:
-            return _call_gemini_vision(prompt, images, max_tokens=max_tokens, deadline=time.time() + 115.0)
+            return _call_gemini_vision(prompt, images, max_tokens=max_tokens, deadline=time.time() + 70.0)
         except Exception as exc:
             errors.append(str(exc))
             logger.warning("Gemini failed, trying OpenRouter fallback: %s", exc)
