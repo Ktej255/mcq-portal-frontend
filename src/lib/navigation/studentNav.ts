@@ -204,6 +204,7 @@ export function studentNavSectionsFor(exam: ExamCode): StudentNavSection[] {
 }
 
 export const adminNavItems: StudentNavItem[] = [
+  { name: "Content Ingest", href: "/admin/content-ingest", icon: UploadCloud },
   { name: "Student Monitor", href: "/admin/students", icon: Eye },
   { name: "Partner Insights", href: "/admin/partner-insights", icon: Sparkles },
   { name: "Mains Console", href: "/admin/mains", icon: FileSignature },

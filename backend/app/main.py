@@ -92,6 +92,7 @@ from app.api.v1 import (
     insights_v2,
     study_partner,
     drive_backup,
+    content_ingest,
 )
 from app.api.v1 import optional
 from app.api.v1 import gs_lms
@@ -117,6 +118,7 @@ app.include_router(insights_v2.admin_router, prefix="/api/v1/admin/insights", ta
 app.include_router(study_partner.router, prefix="/api/v1/partner", tags=["study-partner"])
 app.include_router(study_partner.admin_router, prefix="/api/v1/admin/partner", tags=["admin-study-partner"])
 app.include_router(drive_backup.router, prefix="/api/v1/drive", tags=["student-drive-backup"])
+app.include_router(content_ingest.admin_router, prefix="/api/v1/admin/content-ingest", tags=["admin-content-ingest"])
 app.include_router(journey.router, prefix="/api/v1/journey", tags=["journey"])
 app.include_router(journey.admin_router, prefix="/api/v1/admin/journey", tags=["admin-journey"])
 app.include_router(tests.router, prefix="/api/v1/tests", tags=["tests"], dependencies=[Depends(require_access())])
