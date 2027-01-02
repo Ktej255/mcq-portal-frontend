@@ -827,3 +827,404 @@ def get_admin_partner_report(
         "featureGapRequests": feature_gaps[:30],
         "recentOnboarding": onboarding_profiles[:20],
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Proactive Coach Brief, Personal Custom Drill & Admin Daily Digest
+# ---------------------------------------------------------------------------
+from zoneinfo import ZoneInfo
+
+_IST_TZ = ZoneInfo("Asia/Kolkata")
+
+
+def _compute_streak_and_today(db: Session, user_id: int) -> tuple[int, bool, Optional[date]]:
+    now_ist = datetime.now(timezone.utc).astimezone(_IST_TZ)
+    today_ist = now_ist.date()
+    p_rows = (
+        db.query(Attempt.end_time, Attempt.start_time)
+        .filter(
+            Attempt.user_id == user_id,
+            Attempt.status == AttemptStatusEnum.SUBMITTED,
+            Attempt.is_deleted.is_(False),
+        )
+        .all()
+    )
+    m_rows = db.execute(
+        text("SELECT submitted_at, created_at FROM public.mains_submissions WHERE student_id = :uid"),
+        {"uid": user_id},
+    ).fetchall()
+    days: set[date] = set()
+    for et, st in p_rows:
+        dt = _as_utc(et or st).astimezone(_IST_TZ).date() if (et or st) else None
+        if dt:
+            days.add(dt)
+    for r in m_rows:
+        dt_val = r[0] or r[1]
+        if dt_val:
+            days.add(_as_utc(dt_val).astimezone(_IST_TZ).date())
+    last_active = max(days) if days else None
+    streak = 0
+    cursor = today_ist if today_ist in days else (today_ist - timedelta(days=1))
+    while cursor in days:
+        streak += 1
+        cursor -= timedelta(days=1)
+    return streak, (today_ist in days), last_active
+
+
+@router.get("/coach-brief")
+def get_proactive_coach_brief(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Time-of-day IST proactive Study Partner brief built purely from live Postgres signals."""
+    ctx = _build_student_context(db, current_user)
+    hour_ist = datetime.now(timezone.utc).astimezone(_IST_TZ).hour
+    med = ctx["preferredMedium"]
+    if hour_ist < 12:
+        greeting = "सुप्रभात" if med == "HI" else "Good Morning"
+        slot = "MORNING"
+    elif hour_ist < 17:
+        greeting = "नमस्कार" if med == "HI" else "Good Afternoon"
+        slot = "AFTERNOON"
+    else:
+        greeting = "शुभ संध्या" if med == "HI" else "Good Evening"
+        slot = "EVENING"
+
+    streak, studied_today, last_active = _compute_streak_and_today(db, current_user.id)
+    mem = _fetch_recent_memory(db, current_user.id, limit=2)
+    last_topic_note = mem[-1]["content"][:120] if mem else None
+
+    # Fetch active weekly plan topic names
+    today = date.today()
+    plan_topics = db.execute(
+        text("""
+            SELECT j.title_en
+            FROM public.weekly_study_plan_topics wt
+            JOIN public.weekly_study_plans wp ON wp.id = wt.plan_id
+            JOIN public.journey_syllabus_topics j ON j.id = wt.syllabus_topic_id
+            WHERE wp.user_id = :uid AND wp.week_start_date <= :td AND wp.week_end_date >= :td
+            ORDER BY wt.student_marked_studied ASC, wt.id ASC
+            LIMIT 4
+        """),
+        {"uid": current_user.id, "td": today},
+    ).fetchall()
+    planned_names = [r[0] for r in plan_topics]
+
+    # Pick the single highest-value next action honestly
+    if ctx["wrongCount"] >= 5:
+        cta_label = "गलतियाँ दोहराएँ" if med == "HI" else f"Clear {min(15, ctx['wrongCount'])} Mistakes"
+        cta_type = "navigate"
+        cta_route = "/mistakes"
+        message = (
+            f"आपके मिस्टेक बैंक में {ctx['wrongCount']} गलत प्रश्न हैं। आज 10 मिनट उन्हें दोहराकर नेगेटिव मार्किंग कम करें।"
+            if med == "HI"
+            else f"You have {ctx['wrongCount']} wrong questions waiting in your Mistake Bank. Spending 10 minutes clearing them beats starting cold."
+        )
+    elif ctx["mainsEvaluated"] == 0 and ctx["publishedMains"]:
+        cta_label = "पहला मेन्स उत्तर अपलोड करें" if med == "HI" else "Upload First Mains Answer"
+        cta_type = "navigate"
+        cta_route = "/mains-writing"
+        message = (
+            "आपने अभी तक कोई मेन्स उत्तर जमा नहीं किया है। आज केवल 1 प्रश्न लिखकर फोटो अपलोड करें और सख्त फीडबैक लें।"
+            if med == "HI"
+            else "You have 2 published GS Mains papers ready (20 questions). Write just 1 answer today and upload a photo for strict feedback."
+        )
+    elif planned_names:
+        cta_label = "20-Q कस्टम ड्रिल बनाएँ" if med == "HI" else "Build 20-Q Weekly Drill"
+        cta_type = "build_drill"
+        cta_route = "/simulation/lobby"
+        t_list = ", ".join(planned_names[:3])
+        message = (
+            f"इस सप्ताह के आपके लक्ष्य ({t_list}) से जुड़ा 20 प्रश्नों का संतुलित ड्रिल तुरंत तैयार है।"
+            if med == "HI"
+            else f"Ready to test this week's targets ({t_list})? Build an instant 20-question balanced drill from your live MCQ bank."
+        )
+    else:
+        cta_label = "20-Q त्वरित अभ्यास बनाएँ" if med == "HI" else "Build 20-Q Quick Drill"
+        cta_type = "build_drill"
+        cta_route = "/simulation/lobby"
+        message = (
+            "आज की शुरुआत 20 मिश्रित द्विभाषी प्रश्नों से करें और अपनी स्ट्रीक आगे बढ़ाएँ।"
+            if med == "HI"
+            else "Keep momentum going with a balanced 20-question bilingual drill pulled straight from your live question bank."
+        )
+
+    return {
+        "slot": slot,
+        "greeting": f"{greeting}, {ctx['name']}",
+        "message": message,
+        "streakDays": streak,
+        "studiedToday": studied_today,
+        "lastActiveDate": last_active.isoformat() if last_active else None,
+        "plannedTopics": planned_names,
+        "lastMemoryHint": last_topic_note,
+        "cta": {"label": cta_label, "type": cta_type, "route": cta_route},
+        "customDrillLimitPerDay": 2,
+    }
+
+
+class CustomDrillIn(BaseModel):
+    questionCount: int = Field(default=20, ge=10, le=30)
+    topicHint: Optional[str] = Field(default=None, max_length=120)
+
+
+@router.post("/build-custom-test")
+def build_personal_custom_test(
+    body: CustomDrillIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Assemble a balanced private personal drill from EXISTING published MCQs (zero fabricated questions)."""
+    import hashlib
+    import random
+
+    is_adm = _is_admin(current_user)
+    if not is_adm:
+        day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        built_today = (
+            db.execute(
+                text("""
+                    SELECT COUNT(*) FROM public.student_events
+                    WHERE user_id = :uid AND event_type = 'custom_drill_created' AND created_at >= :ds
+                """),
+                {"uid": current_user.id, "ds": day_start},
+            ).scalar()
+            or 0
+        )
+        if int(built_today) >= 2:
+            raise HTTPException(
+                status_code=429,
+                detail="You've created 2 personal drills today. Complete one or come back tomorrow for a fresh set.",
+            )
+
+    # Pull real published non-personal bilingual questions from Postgres
+    base_rows = db.execute(
+        text("""
+            SELECT q.id, q.topic_id, q.text_en, q.text_hi, q.options_en, q.options_hi,
+                   q.correct_option, q.difficulty, q.explanation_en, q.explanation_hi,
+                   q.source, q.diagnostic_json, t.name AS topic_name
+            FROM public.questions q
+            JOIN public.tests ts ON ts.id = q.test_id
+            JOIN public.topics t ON t.id = q.topic_id
+            WHERE q.is_deleted = FALSE
+              AND q.status = 'PUBLISHED'
+              AND ts.is_active = TRUE
+              AND ts.medium = 'BILINGUAL'
+              AND ts.title NOT LIKE '[Personal]%'
+              AND q.text_en IS NOT NULL AND q.text_hi IS NOT NULL
+        """)
+    ).fetchall()
+
+    if not base_rows:
+        raise HTTPException(status_code=404, detail="No published bilingual questions found in the bank.")
+
+    # Filter by topicHint OR current weekly plan topic names if matching rows exist
+    chosen_pool = list(base_rows)
+    filter_label = "Mixed Bank"
+    hint = (body.topicHint or "").strip().lower()
+    if not hint:
+        today = date.today()
+        wt_rows = db.execute(
+            text("""
+                SELECT j.title_en FROM public.weekly_study_plan_topics wt
+                JOIN public.weekly_study_plans wp ON wp.id = wt.plan_id
+                JOIN public.journey_syllabus_topics j ON j.id = wt.syllabus_topic_id
+                WHERE wp.user_id = :uid AND wp.week_start_date <= :td AND wp.week_end_date >= :td
+            """),
+            {"uid": current_user.id, "td": today},
+        ).fetchall()
+        keywords = [w.lower() for r in wt_rows for w in re.split(r"[^a-zA-Z]+", r[0] or "") if len(w) >= 5]
+        if keywords:
+            matched = [r for r in base_rows if any(kw in (r.topic_name or "").lower() for kw in keywords)]
+            if len(matched) >= body.questionCount:
+                chosen_pool = matched
+                filter_label = "Weekly Plan"
+    else:
+        matched = [r for r in base_rows if hint in (r.topic_name or "").lower() or hint in (r.text_en or "").lower()]
+        if len(matched) >= 10:
+            chosen_pool = matched
+            filter_label = hint.title()
+
+    # Deduplicate by exact EN stem signature
+    uniq_pool = []
+    seen_sig: set[str] = set()
+    for r in chosen_pool:
+        sig = re.sub(r"\s+", " ", (r.text_en or "").strip().lower())[:140]
+        if sig in seen_sig:
+            continue
+        seen_sig.add(sig)
+        uniq_pool.append(r)
+
+    # Balanced Easy / Medium / Hard (~20% / 40% / 40%)
+    rng = random.SystemRandom()
+    by_diff = {"EASY": [], "MEDIUM": [], "HARD": []}
+    for r in uniq_pool:
+        d = (r.difficulty or "MEDIUM").upper()
+        by_diff.setdefault(d if d in by_diff else "MEDIUM", []).append(r)
+    for bucket in by_diff.values():
+        rng.shuffle(bucket)
+
+    target_n = min(body.questionCount, len(uniq_pool))
+    t_easy = max(1, round(target_n * 0.20))
+    t_med = round(target_n * 0.40)
+    t_hard = max(0, target_n - t_easy - t_med)
+
+    selected = by_diff["EASY"][:t_easy] + by_diff["MEDIUM"][:t_med] + by_diff["HARD"][:t_hard]
+    picked_ids = {r.id for r in selected}
+    if len(selected) < target_n:
+        rest = [r for r in uniq_pool if r.id not in picked_ids]
+        rng.shuffle(rest)
+        selected.extend(rest[: target_n - len(selected)])
+    rng.shuffle(selected)
+
+    today_str = datetime.now(timezone.utc).astimezone(_IST_TZ).strftime("%d %b")
+    title = f"[Personal] {filter_label} Drill — {len(selected)} MCQs ({today_str})"
+    duration = max(15, round(len(selected) * 1.2))
+
+    # Pick dominant subject_id from selected topics
+    top_topic_id = Counter(r.topic_id for r in selected).most_common(1)[0][0]
+    subj_id = db.execute(text("SELECT subject_id FROM public.topics WHERE id = :tid"), {"tid": top_topic_id}).scalar() or 1
+
+    new_test_id = int(
+        db.execute(
+            text("""
+                INSERT INTO public.tests (
+                    title, description, subject_id, duration_minutes,
+                    correct_marks, negative_marking_value, is_active,
+                    created_at, medium, test_type
+                )
+                VALUES (
+                    :title, :desc, :sid, :dur,
+                    2.0, 0.66, TRUE,
+                    NOW(), 'BILINGUAL', 'SECTIONAL'
+                )
+                RETURNING id
+            """),
+            {
+                "title": title,
+                "desc": f"Personal balanced drill ({filter_label}) built from your live published MCQ bank. Private to your account.",
+                "sid": int(subj_id),
+                "dur": duration,
+            },
+        ).scalar_one()
+    )
+
+    for idx, r in enumerate(selected, start=1):
+        opts_en_s = json.dumps(r.options_en, ensure_ascii=False)
+        opts_hi_s = json.dumps(r.options_hi, ensure_ascii=False) if r.options_hi is not None else None
+        diag_s = json.dumps(r.diagnostic_json, ensure_ascii=False) if r.diagnostic_json is not None else None
+        c_hash = hashlib.sha256(f"{new_test_id}:{idx}:{r.text_en}".encode("utf-8")).hexdigest()
+        db.execute(
+            text("""
+                INSERT INTO public.questions (
+                    test_id, topic_id, text_en, text_hi,
+                    options_en, options_hi, correct_option, difficulty,
+                    explanation_en, explanation_hi, source, question_number,
+                    content_hash, status, is_outdated, created_at, updated_at,
+                    created_by, updated_by, is_deleted, is_current_affairs,
+                    bilingual_alignment_score, diagnostic_json
+                )
+                VALUES (
+                    :tid, :topic_id, :t_en, :t_hi,
+                    CAST(:o_en AS json), CAST(:o_hi AS json), :corr, :diff,
+                    :e_en, :e_hi, :src, :qn,
+                    :ch, 'PUBLISHED', FALSE, NOW(), NOW(),
+                    'study-partner-drill', 'study-partner-drill', FALSE, FALSE,
+                    1.0, CAST(:diag AS json)
+                )
+            """),
+            {
+                "tid": new_test_id,
+                "topic_id": r.topic_id,
+                "t_en": r.text_en,
+                "t_hi": r.text_hi,
+                "o_en": opts_en_s,
+                "o_hi": opts_hi_s,
+                "corr": r.correct_option,
+                "diff": r.difficulty or "MEDIUM",
+                "e_en": r.explanation_en,
+                "e_hi": r.explanation_hi,
+                "src": r.source or "Published Bank",
+                "qn": idx,
+                "ch": c_hash,
+                "diag": diag_s,
+            },
+        )
+
+    db.execute(
+        text("""
+            INSERT INTO public.test_assignments (
+                test_id, user_id, student_email, medium, scheduled_open_at, is_active, created_at
+            )
+            VALUES (:tid, :uid, :email, 'BILINGUAL', NULL, TRUE, NOW())
+        """),
+        {"tid": new_test_id, "uid": current_user.id, "email": current_user.email},
+    )
+    db.commit()
+
+    _log_event(
+        db,
+        user=current_user,
+        event_type="custom_drill_created",
+        feature_key="custom_drill",
+        medium=getattr(current_user, "preferred_medium", "EN") or "EN",
+        input_text=filter_label,
+        metadata={"testId": new_test_id, "count": len(selected)},
+    )
+
+    return {
+        "testId": new_test_id,
+        "title": title,
+        "questionCount": len(selected),
+        "durationMinutes": duration,
+        "sourceLabel": filter_label,
+    }
+
+
+@admin_router.get("/daily-digest")
+def get_admin_daily_digest(db: Session = Depends(get_db)):
+    """Copy-ready honest WhatsApp / Telegram daily reminder cards per student (zero external API fees)."""
+    students = db.query(User).filter(User.role == RoleEnum.STUDENT).order_by(User.id.asc()).all()
+    items = []
+    for u in students:
+        streak, studied_today, last_active = _compute_streak_and_today(db, u.id)
+        med = "HI" if str(getattr(u, "preferred_medium", "EN") or "EN").upper() == "HI" else "EN"
+        wrong_cnt = (
+            db.query(func.count(func.distinct(AttemptAnswer.question_id)))
+            .join(Attempt, Attempt.id == AttemptAnswer.attempt_id)
+            .join(Question, Question.id == AttemptAnswer.question_id)
+            .filter(
+                Attempt.user_id == u.id,
+                Attempt.status == AttemptStatusEnum.SUBMITTED,
+                Attempt.is_deleted.is_(False),
+                AttemptAnswer.selected_option.isnot(None),
+                func.upper(AttemptAnswer.selected_option) != func.upper(Question.correct_option),
+            )
+            .scalar()
+            or 0
+        )
+        name = (u.full_name or u.email.split("@")[0]).split()[0]
+        if med == "HI":
+            msg = (
+                f"नमस्ते {name}, UPSC Command पर आज का 10-मिनट रिमाइंडर: "
+                f"आपकी स्ट्रीक {streak} दिन है और मिस्टेक बैंक में {int(wrong_cnt)} गलत प्रश्न हैं। "
+                f"आज 1 छोटा ड्रिल या 1 मेन्स उत्तर अपलोड करें: https://upsc-command.vercel.app/simulation/lobby"
+            )
+        else:
+            msg = (
+                f"Hi {name}, quick daily nudge on UPSC Command: "
+                f"streak is {streak} day(s) and {int(wrong_cnt)} wrong Q(s) are waiting in your Mistake Bank. "
+                f"Clear a quick 10-min drill or upload 1 Mains answer today: https://upsc-command.vercel.app/simulation/lobby"
+            )
+        items.append({
+            "userId": u.id,
+            "name": u.full_name or u.email,
+            "email": u.email,
+            "medium": med,
+            "streakDays": streak,
+            "studiedToday": studied_today,
+            "lastActiveDate": last_active.isoformat() if last_active else None,
+            "wrongQuestionCount": int(wrong_cnt),
+            "readyMessage": msg,
+        })
+    return {"generatedAt": datetime.now(timezone.utc).isoformat(), "students": items}

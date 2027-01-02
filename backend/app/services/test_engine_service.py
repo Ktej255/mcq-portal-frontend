@@ -48,6 +48,8 @@ def user_can_access_test(db: Session, test_id: int, user: User) -> bool:
         return False
     # Open-signup starter catalog: any active BILINGUAL paper is automatically
     # accessible to every signed-up student unless explicitly locked for them.
+    if (getattr(test, "title", "") or "").startswith("[Personal]"):
+        return False
     return (getattr(test, "medium", "") or "").strip().upper() == "BILINGUAL"
 
 

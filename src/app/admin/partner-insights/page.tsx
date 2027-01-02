@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Loader2, MessageSquarePlus, RefreshCw, Sparkles, Users } from "lucide-react";
+import { Check, Copy, Loader2, MessageSquarePlus, RefreshCw, Send, Sparkles, Users } from "lucide-react";
 import { apiClient } from "@/services/api/client";
 import { Button } from "@/components/ui/button";
 
@@ -22,13 +22,19 @@ export default function AdminPartnerInsightsPage() {
   const [days, setDays] = useState(30);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [digest, setDigest] = useState<{ userId: number; name: string; email: string; medium: string; streakDays: number; studiedToday: boolean; lastActiveDate: string | null; wrongQuestionCount: number; readyMessage: string }[]>([]);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const load = useCallback(async (windowDays: number) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.get(`/admin/partner/report?days=${windowDays}`);
+      const [res, digRes] = await Promise.all([
+        apiClient.get(`/admin/partner/report?days=${windowDays}`),
+        apiClient.get('/admin/partner/daily-digest').catch(() => null),
+      ]);
       setData(res.data as PartnerReport);
+      if (digRes?.data?.students) setDigest(digRes.data.students);
     } catch {
       setError("Could not load Study Partner intelligence report.");
     } finally {
@@ -191,6 +197,51 @@ export default function AdminPartnerInsightsPage() {
                 </div>
               )}
             </div>
+          </div>
+          <div className="rounded-2xl border border-[#e2ddd1] bg-white p-5 space-y-3">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-black text-[#13251d]">
+                <Send className="h-4 w-4 text-[#1d9e75]" /> Copy-Ready WhatsApp / Telegram Daily Nudges
+              </h2>
+              <p className="mt-0.5 text-xs text-[#5b665f]">
+                Zero external messaging cost today — 1-click copy and paste into WhatsApp or Telegram for any student.
+              </p>
+            </div>
+            {digest.length === 0 ? (
+              <p className="text-xs text-[#5b665f]">No student nudges loaded.</p>
+            ) : (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {digest.map((s) => (
+                  <div key={s.userId} className="rounded-xl border border-[#e2ddd1] bg-[#fcf9f2] p-3.5 flex flex-col justify-between gap-2.5">
+                    <div>
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-black text-[#13251d] truncate">{s.name}</span>
+                        <span className={`rounded px-2 py-0.5 text-[10px] font-black ${s.studiedToday ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>
+                          {s.studiedToday ? "Active Today" : `Streak: ${s.streakDays}d`}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-[#476258] leading-relaxed">{s.readyMessage}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(s.readyMessage);
+                          setCopiedId(s.userId);
+                          setTimeout(() => setCopiedId(null), 1800);
+                        } catch {
+                          // ignore clipboard errors cleanly
+                        }
+                      }}
+                      className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg bg-[#1a3a2a] px-3 text-[11px] font-bold text-white hover:bg-[#10291d]"
+                    >
+                      {copiedId === s.userId ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedId === s.userId ? "Copied!" : `Copy ${s.medium} Reminder`}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </>
       )}

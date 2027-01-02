@@ -156,6 +156,15 @@ function SimulationLobbyContent() {
   const [newTestsModal, setNewTestsModal] = useState<TestMetadata[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [pulse, setPulse] = useState<StudentPulse | null>(null);
+  const [coach, setCoach] = useState<{
+    greeting: string;
+    message: string;
+    streakDays: number;
+    studiedToday: boolean;
+    plannedTopics: string[];
+    cta: { label: string; type: string; route: string };
+  } | null>(null);
+  const [buildingDrill, setBuildingDrill] = useState(false);
   const requestRef = useRef(0);
 
   useEffect(() => {
@@ -224,6 +233,14 @@ function SimulationLobbyContent() {
       .then((res) => {
         if (active && res?.data && typeof res.data.daysToPrelims === 'number') {
           setPulse(res.data as StudentPulse);
+        }
+      })
+      .catch(() => undefined);
+    apiClient
+      .get('/partner/coach-brief')
+      .then((res) => {
+        if (active && res?.data?.greeting) {
+          setCoach(res.data);
         }
       })
       .catch(() => undefined);
@@ -411,6 +428,60 @@ function SimulationLobbyContent() {
           </div>
         </div>
       </div>
+
+      {/* Proactive Study Partner Coach Card */}
+      {coach && (
+        <div className="rounded-2xl border border-[#1a3a2a] bg-[#fffdf8] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.16em] text-[#1d9e75]">
+              <Sparkles className="h-3.5 w-3.5" />
+              {coach.greeting}
+              {coach.studiedToday ? ' · Active Today' : ''}
+            </p>
+            <p className="text-sm font-bold text-[#13251d] leading-relaxed max-w-2xl">{coach.message}</p>
+            {coach.plannedTopics.length > 0 && (
+              <p className="text-[11px] font-semibold text-[#5b665f]">
+                This week&apos;s plan: {coach.plannedTopics.slice(0, 3).join(' · ')}
+              </p>
+            )}
+          </div>
+          <Button
+            type="button"
+            disabled={buildingDrill}
+            onClick={async () => {
+              if (coach.cta.type === 'build_drill') {
+                setBuildingDrill(true);
+                setStartError(null);
+                try {
+                  const res = await apiClient.post('/partner/build-custom-test', { questionCount: 20 });
+                  const tid = res?.data?.testId;
+                  if (tid) {
+                    const started = await examService.startSimulation(String(tid));
+                    if (started.attemptId) {
+                      router.push(`/exam/${tid}?attemptId=${encodeURIComponent(started.attemptId)}`);
+                      return;
+                    }
+                  }
+                  loadTests();
+                } catch (err: unknown) {
+                  const msg =
+                    (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+                    'Could not build your personal drill right now. Please try any published paper below.';
+                  setStartError(msg);
+                } finally {
+                  setBuildingDrill(false);
+                }
+              } else {
+                router.push(coach.cta.route || '/mistakes');
+              }
+            }}
+            className="h-10 shrink-0 rounded-xl bg-[#1a3a2a] px-4 text-xs font-black text-white hover:bg-[#10291d]"
+          >
+            {buildingDrill ? 'Building Drill...' : coach.cta.label}
+            <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
 
       {/* Study Pulse Strip — Real Countdown, Active Streak & Mains Quick Action */}
       {pulse && (
