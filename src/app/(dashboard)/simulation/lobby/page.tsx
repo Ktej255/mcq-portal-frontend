@@ -12,6 +12,8 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  FileSignature,
+  Flame,
   CheckCircle2,
   Clock,
   Lock,
@@ -25,6 +27,19 @@ import {
 } from 'lucide-react';
 import { ProtectedRoute } from '@/components/shared/ProtectedRoute';
 import { examService, TestMetadata } from '@/services/api/examService';
+import { apiClient } from '@/services/api/client';
+
+interface StudentPulse {
+  prelimsTargetDate: string;
+  prelimsTargetLabel: string;
+  daysToPrelims: number;
+  streakDays: number;
+  activeDaysLast7: number;
+  last7Days: { date: string; dayLabel: string; active: boolean; prelimsCount: number; mainsCount: number; isToday: boolean }[];
+  wrongQuestionCount: number;
+  mainsEvaluatedCount: number;
+  mainsDailyQuota: { usedToday: number; dailyLimit: number | null; remainingToday: number | null; unlimited: boolean };
+}
 
 export default function SimulationLobby() {
   return (
@@ -140,6 +155,7 @@ function SimulationLobbyContent() {
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [newTestsModal, setNewTestsModal] = useState<TestMetadata[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [pulse, setPulse] = useState<StudentPulse | null>(null);
   const requestRef = useRef(0);
 
   useEffect(() => {
@@ -202,7 +218,17 @@ function SimulationLobbyContent() {
 
   useEffect(() => {
     loadTests();
+    let active = true;
+    apiClient
+      .get('/insights/pulse')
+      .then((res) => {
+        if (active && res?.data && typeof res.data.daysToPrelims === 'number') {
+          setPulse(res.data as StudentPulse);
+        }
+      })
+      .catch(() => undefined);
     return () => {
+      active = false;
       requestRef.current += 1;
     };
   }, [loadTests]);
@@ -385,6 +411,78 @@ function SimulationLobbyContent() {
           </div>
         </div>
       </div>
+
+      {/* Study Pulse Strip — Real Countdown, Active Streak & Mains Quick Action */}
+      {pulse && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-2xl border border-[#e2ddd1] bg-white p-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#5b665f]">
+                {pulse.prelimsTargetLabel}
+              </p>
+              <p className="mt-1 text-2xl font-black text-[#1a3a2a] tabular-nums leading-none">
+                {pulse.daysToPrelims} <span className="text-sm font-bold text-[#5b665f]">days left</span>
+              </p>
+              <Link href="/mistakes" className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 hover:underline">
+                <AlertTriangle className="h-3 w-3" />
+                {pulse.wrongQuestionCount} wrong Qs in Mistake Bank
+              </Link>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#cfe3d8] bg-[#eef5f1] text-[#1a3a2a]">
+              <CalendarClock className="h-5 w-5" />
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#e2ddd1] bg-white p-4">
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#5b665f]">Study Streak</p>
+              <span className="text-[11px] font-bold text-[#1d9e75]">{pulse.activeDaysLast7}/7 days</span>
+            </div>
+            <p className="mt-1 flex items-center gap-1.5 text-2xl font-black text-[#13251d] tabular-nums leading-none">
+              <Flame className={`h-5 w-5 ${pulse.streakDays > 0 ? 'text-amber-500' : 'text-[#c9c3b6]'}`} />
+              {pulse.streakDays} <span className="text-sm font-bold text-[#5b665f]">{pulse.streakDays === 1 ? 'day' : 'days'}</span>
+            </p>
+            <div className="mt-2.5 flex items-center gap-1.5">
+              {pulse.last7Days.map((d) => (
+                <div
+                  key={d.date}
+                  title={`${d.date}: ${d.prelimsCount} Prelims, ${d.mainsCount} Mains`}
+                  className={`flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-black border ${
+                    d.active
+                      ? 'border-[#1d9e75] bg-[#1d9e75] text-white'
+                      : d.isToday
+                        ? 'border-[#1a3a2a] bg-[#fcf9f2] text-[#1a3a2a]'
+                        : 'border-[#e2ddd1] bg-[#f7f4ee] text-[#7b7469]'
+                  }`}
+                >
+                  {d.dayLabel}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <Link
+            href="/mains-writing"
+            className="group rounded-2xl border border-[#cfe3d8] bg-[#eef5f1] p-4 flex items-center justify-between gap-3 transition-colors hover:border-[#1a3a2a]"
+          >
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#1d9e75]">Mains Answer Eval</p>
+              <p className="mt-1 text-2xl font-black text-[#1a3a2a] tabular-nums leading-none">
+                {pulse.mainsEvaluatedCount} <span className="text-sm font-bold text-[#476258]">evaluated</span>
+              </p>
+              <p className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-[#1a3a2a] group-hover:underline">
+                {pulse.mainsDailyQuota.unlimited
+                  ? 'Unlimited evals · Upload now'
+                  : `${pulse.mainsDailyQuota.remainingToday ?? 0}/${pulse.mainsDailyQuota.dailyLimit} free evals left today`}
+                <ArrowRight className="h-3 w-3" />
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1a3a2a] text-white">
+              <FileSignature className="h-5 w-5" />
+            </div>
+          </Link>
+        </div>
+      )}
 
       {/* 2-Lane Switcher + My Mistakes Shortcut */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd1] pb-3">

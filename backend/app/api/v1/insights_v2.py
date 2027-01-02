@@ -6,7 +6,8 @@ Admin routes mounted at `/api/v1/admin/insights`
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_admin, get_current_user
 from app.core.mains_v2.models import MainsEvaluation, MainsFeedbackEvent, MainsSubmission
 from app.db.session import get_db
-from app.models.domain import Attempt, AttemptStatusEnum, Report, RoleEnum, Test, User
+from app.models.domain import Attempt, AttemptAnswer, AttemptStatusEnum, Question, Report, RoleEnum, Test, User
 
 router = APIRouter()
 admin_router = APIRouter(dependencies=[Depends(get_current_admin)])
@@ -326,3 +327,140 @@ def admin_monthly_overview(
         for u in students
     ]
     return {"month": month_label, "students": summaries}
+
+
+_IST = ZoneInfo("Asia/Kolkata")
+_PRELIMS_2027_EXPECTED = date(2027, 5, 23)
+
+
+def _to_ist_date(dt: Optional[datetime]) -> Optional[date]:
+    u = _as_utc(dt)
+    return u.astimezone(_IST).date() if u else None
+
+
+@router.get("/pulse")
+def get_student_pulse(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Real-time study streak, expected Prelims 2027 countdown, mistake count & Mains quota."""
+    from app.api.dependencies import resolve_access
+    from app.core.config import settings
+    from sqlalchemy import func
+
+    now_utc = datetime.now(timezone.utc)
+    today_ist = now_utc.astimezone(_IST).date()
+
+    # Activity timestamps from submitted Prelims attempts & Mains submissions
+    prelims_rows = (
+        db.query(Attempt.end_time, Attempt.start_time)
+        .filter(
+            Attempt.user_id == current_user.id,
+            Attempt.status == AttemptStatusEnum.SUBMITTED,
+            Attempt.is_deleted.is_(False),
+        )
+        .all()
+    )
+    mains_rows = (
+        db.query(MainsSubmission.submitted_at, MainsSubmission.created_at)
+        .filter(MainsSubmission.student_id == current_user.id)
+        .all()
+    )
+
+    prelims_by_day: Counter[date] = Counter()
+    for end_t, start_t in prelims_rows:
+        d = _to_ist_date(end_t or start_t)
+        if d:
+            prelims_by_day[d] += 1
+
+    mains_by_day: Counter[date] = Counter()
+    for sub_t, cr_t in mains_rows:
+        d = _to_ist_date(sub_t or cr_t)
+        if d:
+            mains_by_day[d] += 1
+
+    active_days = set(prelims_by_day.keys()) | set(mains_by_day.keys())
+
+    # Streak counts consecutive IST days ending today (or yesterday if not studied yet today)
+    streak_days = 0
+    cursor = today_ist if today_ist in active_days else (today_ist - timedelta(days=1))
+    while cursor in active_days:
+        streak_days += 1
+        cursor -= timedelta(days=1)
+
+    last_7 = []
+    active_last_7 = 0
+    for offset in range(6, -1, -1):
+        d = today_ist - timedelta(days=offset)
+        pc = int(prelims_by_day.get(d, 0))
+        mc = int(mains_by_day.get(d, 0))
+        is_act = (pc + mc) > 0
+        if is_act:
+            active_last_7 += 1
+        last_7.append({
+            "date": d.isoformat(),
+            "dayLabel": d.strftime("%a")[0],
+            "active": is_act,
+            "prelimsCount": pc,
+            "mainsCount": mc,
+            "isToday": offset == 0,
+        })
+
+    # Distinct wrong questions across all submitted Prelims attempts
+    wrong_q_count = (
+        db.query(func.count(func.distinct(AttemptAnswer.question_id)))
+        .join(Attempt, Attempt.id == AttemptAnswer.attempt_id)
+        .join(Question, Question.id == AttemptAnswer.question_id)
+        .filter(
+            Attempt.user_id == current_user.id,
+            Attempt.status == AttemptStatusEnum.SUBMITTED,
+            Attempt.is_deleted.is_(False),
+            AttemptAnswer.selected_option.isnot(None),
+            func.upper(AttemptAnswer.selected_option) != func.upper(Question.correct_option),
+        )
+        .scalar()
+        or 0
+    )
+
+    mains_eval_count = (
+        db.query(func.count(MainsEvaluation.id))
+        .filter(MainsEvaluation.student_id == current_user.id)
+        .scalar()
+        or 0
+    )
+
+    # Free-trial daily Mains eval quota (UTC day, mirrors mains_v2.py)
+    is_admin = _is_admin(current_user)
+    access = resolve_access(current_user, db)
+    unlimited = is_admin or access.source == "subscription"
+    day_start_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    used_today = (
+        db.query(func.count(MainsEvaluation.id))
+        .filter(
+            MainsEvaluation.student_id == current_user.id,
+            MainsEvaluation.created_at >= day_start_utc,
+        )
+        .scalar()
+        or 0
+    )
+    cap = None if unlimited else max(1, int(getattr(settings, "FREE_TRIAL_DAILY_MAINS_CAP", 2) or 2))
+    remaining_today = None if unlimited else max(0, int(cap) - int(used_today))
+
+    days_to_prelims = max(0, (_PRELIMS_2027_EXPECTED - today_ist).days)
+
+    return {
+        "prelimsTargetDate": _PRELIMS_2027_EXPECTED.isoformat(),
+        "prelimsTargetLabel": "Expected Prelims 2027 (23 May)",
+        "daysToPrelims": days_to_prelims,
+        "streakDays": streak_days,
+        "activeDaysLast7": active_last_7,
+        "last7Days": last_7,
+        "wrongQuestionCount": int(wrong_q_count),
+        "mainsEvaluatedCount": int(mains_eval_count),
+        "mainsDailyQuota": {
+            "usedToday": int(used_today),
+            "dailyLimit": cap,
+            "remainingToday": remaining_today,
+            "unlimited": unlimited,
+        },
+    }
