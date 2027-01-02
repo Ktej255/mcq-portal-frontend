@@ -9,6 +9,8 @@ interface PartnerReport {
   windowDays: number;
   totalEvents: number;
   activeUsers: number;
+  totalMemoryTurns: number;
+  totalVoiceMinutes: number;
   featureUsage: { feature: string; events: number; uniqueUsers: number }[];
   tenureCohorts: { cohort: string; events: number; uniqueUsers: number }[];
   featureGapRequests: { id: number; userId: number; cohort: string; medium: string; request: string; createdAt: string | null }[];
@@ -49,7 +51,7 @@ export default function AdminPartnerInsightsPage() {
           </p>
           <h1 className="mt-1 text-2xl font-black text-[#13251d]">Study Partner &amp; Feature Usage</h1>
           <p className="mt-0.5 text-xs text-[#5b665f]">
-            Real student behavior by tenure (Month 1 vs 2–6 vs 6–12 vs 1yr+) and unmet spoken feature requests.
+            Real student behavior by tenure (Month 1 vs 2–6 vs 6–12 vs 1yr+), voice minutes, memory turns, and unmet feature requests.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -85,7 +87,7 @@ export default function AdminPartnerInsightsPage() {
 
       {!loading && !error && data && (
         <>
-          <div className="grid gap-3 sm:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
             <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
               <p className="text-[10px] font-black uppercase tracking-wider text-[#5b665f]">Events ({data.windowDays}d)</p>
               <p className="mt-1 text-2xl font-black text-[#1a3a2a] tabular-nums">{data.totalEvents}</p>
@@ -95,7 +97,15 @@ export default function AdminPartnerInsightsPage() {
               <p className="mt-1 text-2xl font-black text-[#1d9e75] tabular-nums">{data.activeUsers}</p>
             </div>
             <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
-              <p className="text-[10px] font-black uppercase tracking-wider text-[#5b665f]">Feature Gaps Logged</p>
+              <p className="text-[10px] font-black uppercase tracking-wider text-[#5b665f]">Voice Minutes</p>
+              <p className="mt-1 text-2xl font-black text-[#1a3a2a] tabular-nums">{data.totalVoiceMinutes}</p>
+            </div>
+            <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
+              <p className="text-[10px] font-black uppercase tracking-wider text-[#5b665f]">Memory Turns</p>
+              <p className="mt-1 text-2xl font-black text-[#13251d] tabular-nums">{data.totalMemoryTurns}</p>
+            </div>
+            <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
+              <p className="text-[10px] font-black uppercase tracking-wider text-[#5b665f]">Feature Gaps</p>
               <p className="mt-1 text-2xl font-black text-amber-700 tabular-nums">{data.featureGapRequests.length}</p>
             </div>
             <div className="rounded-xl border border-[#e2ddd1] bg-white p-4">
