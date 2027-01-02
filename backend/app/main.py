@@ -90,6 +90,7 @@ from app.api.v1 import (
     mains_upload,
     mains_v2,
     insights_v2,
+    study_partner,
 )
 from app.api.v1 import optional
 from app.api.v1 import gs_lms
@@ -112,6 +113,8 @@ app.include_router(mains_v2.router, prefix="/api/v1/mains", tags=["mains-v2"])
 app.include_router(mains_v2.admin_router, prefix="/api/v1/admin/mains", tags=["admin-mains-v2"])
 app.include_router(insights_v2.router, prefix="/api/v1/insights", tags=["insights-v2"])
 app.include_router(insights_v2.admin_router, prefix="/api/v1/admin/insights", tags=["admin-insights-v2"])
+app.include_router(study_partner.router, prefix="/api/v1/partner", tags=["study-partner"])
+app.include_router(study_partner.admin_router, prefix="/api/v1/admin/partner", tags=["admin-study-partner"])
 app.include_router(journey.router, prefix="/api/v1/journey", tags=["journey"])
 app.include_router(journey.admin_router, prefix="/api/v1/admin/journey", tags=["admin-journey"])
 app.include_router(tests.router, prefix="/api/v1/tests", tags=["tests"], dependencies=[Depends(require_access())])

@@ -9,6 +9,7 @@ import { DashboardSidebar } from "@/components/layout/DashboardSidebar";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { UpscLoader } from "@/components/upsc/UpscLoader";
 import { UpgradePrompt } from "@/components/shared/UpgradePrompt";
+import { StudyPartnerBar } from "@/components/shared/StudyPartnerBar";
 import { GsAccessBoundary } from "@/components/gs-lms/GsAccessBoundary";
 import { examBrandName } from "@/lib/exams/examRoutes";
 
@@ -51,6 +52,7 @@ export default function DashboardLayout({
           </main>
         </div>
       </div>
+      <StudyPartnerBar />
       <UpgradePrompt />
     </ProtectedRoute>
   );
