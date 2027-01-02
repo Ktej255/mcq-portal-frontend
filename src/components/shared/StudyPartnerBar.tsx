@@ -173,15 +173,29 @@ export function StudyPartnerBar() {
         resolve();
         return;
       }
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        resolve();
+      };
       try {
         window.speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
         u.lang = medium === "HI" ? "hi-IN" : "en-IN";
-        u.onend = () => resolve();
-        u.onerror = () => resolve();
+        u.onend = finish;
+        u.onerror = finish;
+        // Safety guard for Android Chrome when speechSynthesis.onend fails to fire
+        const maxMs = Math.min(18000, Math.max(4000, text.length * 95));
+        timer = setTimeout(finish, maxMs);
         window.speechSynthesis.speak(u);
       } catch {
-        resolve();
+        finish();
       }
     });
 
@@ -267,13 +281,16 @@ export function StudyPartnerBar() {
       });
       const recTitle = res?.data?.recommendedTestTitle;
       const addedTopic = res?.data?.addedWeeklyTopic;
+      const optNote = typeof res?.data?.optionalNote === "string" ? res.data.optionalNote : "";
+      const savedOpt = typeof res?.data?.optionalSubject === "string" ? res.data.optionalSubject : null;
+      if (savedOpt) setOptionalInput(savedOpt);
       setStatus((prev) =>
         prev
           ? {
               ...prev,
               needsOnboarding: false,
               preferredMedium: medium,
-              optionalSubject: optionalInput.trim() || prev.optionalSubject,
+              optionalSubject: savedOpt ?? prev.optionalSubject,
             }
           : prev,
       );
@@ -282,8 +299,8 @@ export function StudyPartnerBar() {
           role: "partner",
           text:
             medium === "HI"
-              ? `बढ़िया! माध्यम हिंदी सेट हो गया है।${addedTopic ? ` "${addedTopic}" आपके वीकली प्लान में जुड़ गया।` : ""}${recTitle ? ` आप "${recTitle}" से शुरू कर सकते हैं या Voice टैब में सीधे बोलकर बात कर सकते हैं।` : ""}`
-              : `All set! Medium saved as English.${addedTopic ? ` Added "${addedTopic}" to your weekly plan.` : ""}${recTitle ? ` Start with "${recTitle}", or switch to the Voice tab to talk hands-free.` : ""}`,
+              ? `बढ़िया! माध्यम हिंदी सेट हो गया है।${optNote ? ` ${optNote}` : ""}${addedTopic ? ` "${addedTopic}" आपके वीकली प्लान में जुड़ गया।` : ""}${recTitle ? ` आप "${recTitle}" से शुरू कर सकते हैं या Voice टैब में सीधे बोलकर बात कर सकते हैं।` : ""}`
+              : `All set! Medium saved as English.${optNote ? ` ${optNote}` : ""}${addedTopic ? ` Added "${addedTopic}" to your weekly plan.` : ""}${recTitle ? ` Start with "${recTitle}", or switch to the Voice tab to talk hands-free.` : ""}`,
         },
       ]);
       setHistoryLoaded(true);
@@ -320,8 +337,11 @@ export function StudyPartnerBar() {
         type: string;
         route?: string;
         testId?: number;
+        questionCount?: number;
+        topicHint?: string | null;
         assignmentId?: number;
         preferredMedium?: "EN" | "HI";
+        optionalSubject?: string | null;
         addedTopic?: string;
       } | undefined;
 
@@ -352,8 +372,28 @@ export function StudyPartnerBar() {
           router.push(`/exam/${action.testId}?attemptId=${encodeURIComponent(started.attemptId)}`);
           setOpen(false);
         }
-      } else if (action?.type === "update_preferences" && action.preferredMedium) {
-        setMedium(action.preferredMedium);
+      } else if (action?.type === "build_custom_test") {
+        stopVoiceSession();
+        const built = await apiClient.post("/partner/build-custom-test", {
+          questionCount: action.questionCount ?? 20,
+          topicHint: action.topicHint || null,
+        });
+        const tid = built?.data?.testId;
+        if (tid) {
+          const started = await examService.startSimulation(String(tid));
+          if (started.attemptId) {
+            router.push(`/exam/${tid}?attemptId=${encodeURIComponent(started.attemptId)}`);
+            setOpen(false);
+          }
+        } else {
+          setErrorMsg("Could not assemble a custom drill right now. Please try from the lobby.");
+        }
+      } else if (action?.type === "update_preferences") {
+        if (action.preferredMedium) setMedium(action.preferredMedium);
+        if (action.optionalSubject) {
+          setOptionalInput(action.optionalSubject);
+          setStatus((prev) => (prev ? { ...prev, optionalSubject: action.optionalSubject ?? prev.optionalSubject } : prev));
+        }
       } else if (sessionMode === "live_voice" && voiceLoopRef.current) {
         setTimeout(() => {
           if (voiceLoopRef.current) startSingleListen(true);

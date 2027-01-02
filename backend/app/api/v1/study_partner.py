@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -23,6 +24,7 @@ from app.api.dependencies import get_current_admin, get_current_user, resolve_ac
 from app.core.mains_v2.models import MainsAssignment, MainsEvaluation
 from app.db.session import get_db
 from app.models.domain import Attempt, AttemptAnswer, AttemptStatusEnum, Question, RoleEnum, Test, User
+from app.services.test_engine_service import user_can_access_test
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,14 @@ _OR_CANDIDATES = [
 
 _FREE_VOICE_SEC_PER_DAY = 300   # 5 min/day free trial cap
 _PAID_VOICE_SEC_PER_DAY = 1500  # 25 min/day paid tier cap
+try:
+    _IST_TZ = ZoneInfo("Asia/Kolkata")
+except ZoneInfoNotFoundError:
+    _IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def _today_ist() -> date:
+    return datetime.now(timezone.utc).astimezone(_IST_TZ).date()
 
 
 def _as_utc(dt: Optional[datetime]) -> datetime:
@@ -215,7 +225,7 @@ def _add_topic_to_weekly_plan(db: Session, user: User, topic_query: str) -> Opti
     if not topic:
         return None
 
-    today = date.today()
+    today = _today_ist()
     monday = today - timedelta(days=today.weekday())
     sunday = monday + timedelta(days=6)
 
@@ -350,13 +360,179 @@ def _call_partner_llm(prompt: str, *, max_tokens: int = 550) -> tuple[dict[str, 
     raise RuntimeError(" | ".join(errors) or "No AI provider configured.")
 
 
+_OPTIONAL_ALIASES = {
+    "psir": "political-science-international-relations",
+    "pol science": "political-science-international-relations",
+    "political science": "political-science-international-relations",
+    "pub ad": "public-administration",
+    "pubad": "public-administration",
+    "anthro": "anthropology",
+    "socio": "sociology",
+    "eco": "economics",
+    "econ": "economics",
+    "geo": "geography",
+    "agri": "agriculture",
+    "maths": "mathematics",
+    "math": "mathematics",
+    "commerce": "commerce-accountancy",
+    "phil": "philosophy",
+    "psych": "psychology",
+    "vet": "animal-husbandry-veterinary-science",
+}
+
+
+def _norm_opt_text(val: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", (val or "").lower())
+    cleaned = re.sub(r"\b(optional|subject|paper|upsc)\b", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _check_optional_availability(db: Session, requested: str) -> dict[str, Any]:
+    """Validate an optional subject against the 25 live UPSC optional_subjects rows and real content counts."""
+    raw = (requested or "").strip()
+    norm = _norm_opt_text(raw)
+    rows = db.execute(text("SELECT id, slug, name FROM public.optional_subjects ORDER BY id")).fetchall()
+    if not norm:
+        return {"matched": False, "id": None, "slug": None, "name": None, "suggestions": [], "hasFullContent": False, "hasAnyAsset": False, "counts": {}}
+
+    matched_row = None
+    # Exact name, slug, or unambiguous alias match only (prevents "Medical Botany" matching "Botany")
+    alias_slug = _OPTIONAL_ALIASES.get(norm)
+    for r in rows:
+        r_name_norm = _norm_opt_text(r.name)
+        r_slug_norm = _norm_opt_text(r.slug.replace("-", " "))
+        if alias_slug and r.slug == alias_slug:
+            matched_row = r
+            break
+        if norm == r_name_norm or norm == r_slug_norm:
+            matched_row = r
+            break
+
+    if not matched_row:
+        # Suggest related real UPSC optionals when words overlap (e.g. "Medical Botany" -> Botany, Medical Science)
+        q_tokens = {tok for tok in norm.split() if len(tok) >= 3}
+        suggestions: list[str] = []
+        for r in rows:
+            r_tokens = set(_norm_opt_text(r.name).split()) | set(r.slug.split("-"))
+            if q_tokens & r_tokens:
+                suggestions.append(r.name)
+        return {
+            "matched": False,
+            "id": None,
+            "slug": None,
+            "name": None,
+            "suggestions": suggestions[:5],
+            "hasFullContent": False,
+            "hasAnyAsset": False,
+            "counts": {},
+        }
+
+    sid = int(matched_row.id)
+    sslug = f"optional-{matched_row.slug}"
+    content_units = int(
+        db.execute(
+            text("""
+                SELECT COUNT(*)
+                FROM public.optional_content_units u
+                JOIN public.optional_syllabus_nodes n ON n.id = u.syllabus_node_id
+                JOIN public.optional_sections s ON s.id = n.section_id
+                JOIN public.optional_papers p ON p.id = s.paper_id
+                WHERE p.subject_id = :sid AND u.is_deleted = FALSE
+            """),
+            {"sid": sid},
+        ).scalar()
+        or 0
+    )
+    pyqs = int(
+        db.execute(
+            text("SELECT COUNT(*) FROM public.optional_pyqs WHERE subject_id = :sid AND is_deleted = FALSE"),
+            {"sid": sid},
+        ).scalar()
+        or 0
+    )
+    map_qs = int(
+        db.execute(
+            text("SELECT COUNT(*) FROM public.optional_map_questions WHERE subject_id = :sid AND is_deleted = FALSE"),
+            {"sid": sid},
+        ).scalar()
+        or 0
+    )
+    journey_topics = int(
+        db.execute(
+            text("SELECT COUNT(*) FROM public.journey_syllabus_topics WHERE is_active = TRUE AND subject_slug = :sslug"),
+            {"sslug": sslug},
+        ).scalar()
+        or 0
+    )
+    counts = {
+        "contentUnits": content_units,
+        "pyqs": pyqs,
+        "mapQuestions": map_qs,
+        "journeyTopics": journey_topics,
+    }
+    return {
+        "matched": True,
+        "id": sid,
+        "slug": matched_row.slug,
+        "name": matched_row.name,
+        "suggestions": [],
+        "hasFullContent": (content_units > 0 or pyqs > 0),
+        "hasAnyAsset": (content_units > 0 or pyqs > 0 or map_qs > 0 or journey_topics > 0),
+        "counts": counts,
+    }
+
+
+def _optional_honest_message(chk: dict[str, Any], requested: str, med: str) -> str:
+    if not chk["matched"]:
+        sugs = chk.get("suggestions") or []
+        if med == "HI":
+            if sugs:
+                return f"'{requested}' मान्य UPSC वैकल्पिक विषय नहीं है। क्या आपका मतलब {' या '.join(sugs)} है? मैंने आपका अनुरोध नोट कर लिया है और डेवलपर को भेज दिया है।"
+            return f"'{requested}' मान्य UPSC वैकल्पिक विषय सूची में नहीं मिला। मैंने आपका अनुरोध नोट कर लिया है और डेवलपर को भेज दिया है।"
+        if sugs:
+            if len(sugs) == 1:
+                return f"'{requested}' is not a listed UPSC optional subject — did you mean {sugs[0]}? I've noted it down and notified the developer."
+            joined = ", ".join(sugs[:-1]) + f" and {sugs[-1]}"
+            return f"'{requested}' is not a valid single UPSC optional subject ({joined} are separate optionals). I've noted it down and notified the developer."
+        return f"'{requested}' is not in the UPSC optional catalog. I've noted it down and notified the developer."
+
+    name = chk["name"]
+    c = chk["counts"]
+    if chk["hasFullContent"]:
+        return (
+            f"{name} आपका वैकल्पिक विषय सेव हो गया है ({c['contentUnits']} नोट्स यूनिट, {c['pyqs']} PYQs उपलब्ध हैं)।"
+            if med == "HI"
+            else f"Saved {name} as your optional ({c['contentUnits']} content units and {c['pyqs']} PYQs available)."
+        )
+    if c.get("mapQuestions", 0) > 0:
+        return (
+            f"{name} सेव हो गया है। अभी केवल {c['mapQuestions']} मैप अभ्यास प्रश्न उपलब्ध हैं; पूरे नोट्स/PYQs अभी अपलोड नहीं हुए हैं — मैंने डेवलपर को सूचित कर दिया है।"
+            if med == "HI"
+            else f"Saved {name} as your optional. Currently {c['mapQuestions']} map practice questions are live; full notes and PYQs aren't uploaded yet — I've notified the developer."
+        )
+    if c.get("journeyTopics", 0) > 0:
+        return (
+            f"{name} सेव हो गया है। अभी Journey में {c['journeyTopics']} सिलेबस टॉपिक उपलब्ध हैं; स्टडी नोट्स और टेस्ट अभी अपलोड नहीं हुए हैं — मैंने डेवलपर को सूचित कर दिया है।"
+            if med == "HI"
+            else f"Saved {name} as your optional. Currently {c['journeyTopics']} syllabus tracker topics are live in Journey; study notes and tests aren't uploaded yet — I've notified the developer."
+        )
+    return (
+        f"{name} आपका वैकल्पिक विषय सेव हो गया है, लेकिन इसकी अध्ययन सामग्री और टेस्ट अभी उपलब्ध नहीं हैं। मैंने यह नोट कर लिया है और डेवलपर को भेज दिया है।"
+        if med == "HI"
+        else f"Saved {name} as your optional, but study material and tests for {name} aren't available yet. I've noted it down and notified the developer."
+    )
+
+
 def _build_student_context(db: Session, user: User) -> dict[str, Any]:
-    tests = (
+    all_tests = (
         db.query(Test.id, Test.title, Test.medium, Test.test_type, Test.duration_minutes)
         .filter(Test.is_active == True)
         .order_by(Test.id.asc())
         .all()
     )
+    tests = [t for t in all_tests if user_can_access_test(db, t.id, user)]
+    opt_rows = db.execute(text("SELECT name FROM public.optional_subjects ORDER BY name ASC")).fetchall()
+    optional_catalog = [r[0] for r in opt_rows]
     mains = (
         db.query(MainsAssignment.id, MainsAssignment.title, MainsAssignment.subject)
         .filter(MainsAssignment.status == "PUBLISHED")
@@ -409,6 +585,7 @@ def _build_student_context(db: Session, user: User) -> dict[str, Any]:
             {"id": m.id, "title": m.title, "subject": m.subject}
             for m in mains
         ],
+        "optionalCatalog": optional_catalog,
     }
 
 
@@ -473,10 +650,36 @@ def save_onboarding(
     current_user: User = Depends(get_current_user),
 ):
     med = "HI" if body.preferredMedium.strip().upper() == "HI" else "EN"
-    opt = (body.optionalSubject or "").strip()[:120] or None
+    raw_opt = (body.optionalSubject or "").strip()[:120] or None
+    opt = None
+    optional_note = None
     current_user.preferred_medium = med
-    if opt is not None:
-        current_user.optional_subject = opt
+    if raw_opt is not None:
+        chk = _check_optional_availability(db, raw_opt)
+        optional_note = _optional_honest_message(chk, raw_opt, med)
+        if chk["matched"]:
+            opt = chk["name"]
+            current_user.optional_subject = opt
+            if not chk["hasFullContent"]:
+                _log_event(
+                    db,
+                    user=current_user,
+                    event_type="feature_gap_request",
+                    feature_key="optional_content",
+                    medium=med,
+                    input_text=f"Optional content requested (onboarding): {opt}",
+                    metadata={"requested": raw_opt, "counts": chk["counts"]},
+                )
+        else:
+            _log_event(
+                db,
+                user=current_user,
+                event_type="feature_gap_request",
+                feature_key="optional_subject",
+                medium=med,
+                input_text=f"Unrecognized optional (onboarding): {raw_opt}",
+                metadata={"requested": raw_opt, "suggestions": chk["suggestions"]},
+            )
     db.commit()
 
     added_topic = None
@@ -506,6 +709,7 @@ def save_onboarding(
         "saved": True,
         "preferredMedium": med,
         "optionalSubject": opt,
+        "optionalNote": optional_note,
         "addedWeeklyTopic": added_topic,
         "recommendedTestId": starter.id if starter else None,
         "recommendedTestTitle": starter.title if starter else None,
@@ -598,6 +802,11 @@ AVAILABLE PRELIMS TESTS:
 PUBLISHED MAINS PAPERS:
 {mains_lines or '(none)'}
 
+VALID UPSC OPTIONAL SUBJECTS (25 official):
+{', '.join(ctx.get('optionalCatalog', [])) or '(unavailable)'}
+NOTE: If the student asks for an optional not on this exact list (like "Medical Botany") or asks for optional study material/tests, use action.type="update_preferences" with optionalSubject set to what they said — the backend verifies live availability honestly and logs developer requests automatically.
+If the student asks to build/create/start a custom/quick/random drill or practice quiz (e.g. "Build a 20-question drill on Inflation"), use action.type="build_custom_test" with questionCount (10-30, default 20) and optional topicHint.
+
 ALLOWED ROUTES for navigate:
 /simulation/lobby, /mistakes, /mains-writing, /journey, /history, /monthly-report
 
@@ -610,11 +819,13 @@ STUDENT SAID:
 Return STRICT JSON ONLY (no markdown):
 {{
   "reply": "Short helpful response",
-  "feature_key": "assigned_mcqs | mistakes | mains_writing | journey | reports | monthly_report | preferences | productivity | feature_gap",
+  "feature_key": "assigned_mcqs | mistakes | mains_writing | journey | reports | monthly_report | preferences | custom_drill | productivity | feature_gap",
   "action": {{
-    "type": "none | navigate | start_test | open_mains | update_preferences | add_weekly_topic | log_feature_gap",
+    "type": "none | navigate | start_test | build_custom_test | open_mains | update_preferences | add_weekly_topic | log_feature_gap",
     "route": null,
     "testId": null,
+    "questionCount": null,
+    "topicHint": null,
     "assignmentId": null,
     "preferredMedium": null,
     "optionalSubject": null,
@@ -659,22 +870,75 @@ Return STRICT JSON ONLY (no markdown):
             safe_action = {"type": "open_mains", "assignmentId": int(aid)}
         elif valid_mains_ids:
             safe_action = {"type": "navigate", "route": "/mains-writing"}
+    elif atype == "build_custom_test":
+        raw_qc = raw_action.get("questionCount")
+        try:
+            qc = int(raw_qc) if raw_qc is not None else 20
+        except (TypeError, ValueError):
+            qc = 20
+        qc = max(10, min(30, qc))
+        th = str(raw_action.get("topicHint") or "").strip()[:100] or None
+        safe_action = {"type": "build_custom_test", "questionCount": qc, "topicHint": th}
+        if not reply:
+            reply = (
+                f"{qc} प्रश्नों का कस्टम ड्रिल तैयार कर रहा हूँ।"
+                if use_med == "HI"
+                else f"Building your {qc}-question drill right now."
+            )
     elif atype == "update_preferences":
         pm = raw_action.get("preferredMedium")
         opt = raw_action.get("optionalSubject")
         changed = False
         if isinstance(pm, str) and pm.strip().upper() in ("EN", "HI"):
             current_user.preferred_medium = pm.strip().upper()
+            use_med = current_user.preferred_medium
             changed = True
+        opt_note = None
+        opt_valid = True
+        opt_content_avail = None
         if isinstance(opt, str) and opt.strip():
-            current_user.optional_subject = opt.strip()[:120]
-            changed = True
+            req_opt = opt.strip()[:120]
+            chk = _check_optional_availability(db, req_opt)
+            opt_note = _optional_honest_message(chk, req_opt, use_med)
+            if chk["matched"]:
+                current_user.optional_subject = chk["name"]
+                opt_content_avail = bool(chk["hasFullContent"])
+                changed = True
+                if not chk["hasFullContent"]:
+                    _log_event(
+                        db,
+                        user=current_user,
+                        event_type="feature_gap_request",
+                        feature_key="optional_content",
+                        medium=use_med,
+                        input_text=f"Optional content requested: {chk['name']}",
+                        metadata={"requested": req_opt, "counts": chk["counts"], "originalMessage": body.message[:250]},
+                    )
+            else:
+                opt_valid = False
+                _log_event(
+                    db,
+                    user=current_user,
+                    event_type="feature_gap_request",
+                    feature_key="optional_subject",
+                    medium=use_med,
+                    input_text=f"Unrecognized optional: {req_opt}",
+                    metadata={"requested": req_opt, "suggestions": chk["suggestions"], "originalMessage": body.message[:250]},
+                )
+            # Always use the DB-grounded honest message when an optional is discussed
+            reply = opt_note
         if changed:
             db.commit()
             safe_action = {
                 "type": "update_preferences",
                 "preferredMedium": current_user.preferred_medium,
                 "optionalSubject": current_user.optional_subject,
+                "optionalContentAvailable": opt_content_avail,
+            }
+        elif not opt_valid:
+            safe_action = {
+                "type": "log_feature_gap",
+                "gapSummary": f"Unrecognized optional: {str(opt).strip()[:120]}",
             }
     elif atype == "add_weekly_topic":
         tq = str(raw_action.get("topicQuery") or "").strip()[:100]
@@ -832,11 +1096,6 @@ def get_admin_partner_report(
 # ---------------------------------------------------------------------------
 # Phase 3: Proactive Coach Brief, Personal Custom Drill & Admin Daily Digest
 # ---------------------------------------------------------------------------
-from zoneinfo import ZoneInfo
-
-_IST_TZ = ZoneInfo("Asia/Kolkata")
-
-
 def _compute_streak_and_today(db: Session, user_id: int) -> tuple[int, bool, Optional[date]]:
     now_ist = datetime.now(timezone.utc).astimezone(_IST_TZ)
     today_ist = now_ist.date()
@@ -895,7 +1154,7 @@ def get_proactive_coach_brief(
     last_topic_note = mem[-1]["content"][:120] if mem else None
 
     # Fetch active weekly plan topic names
-    today = date.today()
+    today = _today_ist()
     plan_topics = db.execute(
         text("""
             SELECT j.title_en
@@ -1023,7 +1282,7 @@ def build_personal_custom_test(
     filter_label = "Mixed Bank"
     hint = (body.topicHint or "").strip().lower()
     if not hint:
-        today = date.today()
+        today = _today_ist()
         wt_rows = db.execute(
             text("""
                 SELECT j.title_en FROM public.weekly_study_plan_topics wt
