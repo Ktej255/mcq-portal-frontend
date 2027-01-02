@@ -27,7 +27,7 @@ router = APIRouter()
 
 
 def _assignment_visibility(
-    db: Session, test_id: int, user: User
+    db: Session, test_id: int, user: User, test_medium: str = "EN"
 ) -> Tuple[bool, bool, Optional[datetime]]:
     assignments = db.query(TestAssignment).filter(
         TestAssignment.test_id == test_id,
@@ -56,6 +56,9 @@ def _assignment_visibility(
         or (a.student_email and a.student_email.strip().lower() == user_email)
     ]
     if not matched:
+        # Open-signup starter catalog: all active BILINGUAL papers unlock immediately.
+        if (test_medium or "").strip().upper() == "BILINGUAL":
+            return True, False, None
         return False, False, None
 
     unlocked = False
@@ -125,7 +128,7 @@ def get_available_tests(
 
     result = []
     for test in tests:
-        is_assigned, is_locked, scheduled_open_at = _assignment_visibility(db, test.id, current_user)
+        is_assigned, is_locked, scheduled_open_at = _assignment_visibility(db, test.id, current_user, getattr(test, "medium", "EN"))
         if not is_assigned:
             continue
 

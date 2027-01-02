@@ -263,7 +263,9 @@ class Settings(BaseSettings):
     # free trial or an active subscription for learning features, and paid plans
     # get the limits in app.core.entitlements.
     PAYWALL_ENABLED: bool = False
-    TRIAL_DAYS: int = 7
+    TRIAL_DAYS: int = 30
+    FREE_TRIAL_DAILY_MAINS_CAP: int = 2
+    FRONTEND_BASE_URL: str = "https://upsc-command.vercel.app"
     # Students who signed up before this date get their trial counted from it,
     # so switching the paywall on does not lock out existing students.
     PAYWALL_LAUNCH_DATE: Optional[date] = None

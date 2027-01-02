@@ -20,6 +20,9 @@ def variation_enabled() -> bool:
 def user_can_access_test(db: Session, test_id: int, user: User) -> bool:
     if getattr(user, "role", None) == RoleEnum.ADMIN:
         return True
+    test = db.query(Test).filter(Test.id == test_id, Test.is_active == True).first()
+    if not test:
+        return False
     assignments = db.query(TestAssignment).filter(
         TestAssignment.test_id == test_id,
         TestAssignment.is_active == True,
@@ -28,18 +31,24 @@ def user_can_access_test(db: Session, test_id: int, user: User) -> bool:
         return True
     now = datetime.now(timezone.utc)
     user_email = (user.email or "").strip().lower()
-    for a in assignments:
-        open_at = a.scheduled_open_at
-        if open_at is not None:
+    matched = [
+        a for a in assignments
+        if (a.user_id is not None and a.user_id == user.id)
+        or (a.student_email and a.student_email.strip().lower() == user_email)
+    ]
+    if matched:
+        for a in matched:
+            open_at = a.scheduled_open_at
+            if open_at is None:
+                return True
             if open_at.tzinfo is None:
                 open_at = open_at.replace(tzinfo=timezone.utc)
-            if open_at > now:
-                continue
-        if a.user_id is not None and a.user_id == user.id:
-            return True
-        if a.student_email and a.student_email.strip().lower() == user_email:
-            return True
-    return False
+            if open_at <= now:
+                return True
+        return False
+    # Open-signup starter catalog: any active BILINGUAL paper is automatically
+    # accessible to every signed-up student unless explicitly locked for them.
+    return (getattr(test, "medium", "") or "").strip().upper() == "BILINGUAL"
 
 
 def published_question_query(db: Session, test_id: int):

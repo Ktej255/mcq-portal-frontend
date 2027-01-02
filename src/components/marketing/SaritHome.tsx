@@ -197,36 +197,36 @@ function Hero({ reduce }: { reduce: boolean | null }) {
           </motion.span>
 
           <motion.h1 variants={fadeUp} className="mt-5 text-4xl font-black leading-[1.05] tracking-tight text-[#13251d] md:text-6xl">
-            One connected system to <span className="sl-grad-text">learn, practise & revise</span> for UPSC — honestly.
+            UPSC Prelims tests & <span className="sl-grad-text">instant Mains evaluation</span> — bilingual & honest.
           </motion.h1>
 
           <motion.p variants={fadeUp} className="mt-5 max-w-xl text-lg font-semibold leading-8 text-[#536259]">
-            Stop juggling tabs, PDFs and apps. Sarit Classes keeps your lessons, doubts, maps, MCQs, tracking and revision in
-            one daily loop that adapts to you.
+            Solve timed English & Hindi Prelims papers with confidence-based mark-leak reports, and upload handwritten
+            Mains answer photos or PDFs for strict examiner-style feedback. Start free for 30 days.
           </motion.p>
 
           <motion.div variants={fadeUp} className="mt-8 flex flex-wrap gap-3">
             <Link
-              href="/start"
+              href="/sign-up"
               className="inline-flex h-12 items-center justify-center rounded-md bg-[#1a3a2a] px-6 text-sm font-black text-white transition hover:bg-[#10291d]"
             >
-              Take the free diagnostic
+              Start 30-day free trial
               <ArrowRight className="ml-2 h-4 w-4" />
             </Link>
-            <a
-              href="#loop"
+            <Link
+              href="/login"
               className="inline-flex h-12 items-center justify-center rounded-md border border-[#1d9e75]/40 bg-[#e7f5ee] px-6 text-sm font-black text-[#085041] transition hover:bg-[#d8f0e6]"
             >
-              See the daily loop
-            </a>
+              Student Login
+            </Link>
           </motion.div>
 
           {/* trust stat strip */}
           <motion.div variants={fadeUp} className="mt-10 grid max-w-lg grid-cols-3 gap-4 border-t border-[#dcd5c7] pt-6">
             {[
-              { end: 9, suffix: " GS", label: "Subjects covered end-to-end" },
-              { end: 6, suffix: "-step", label: "Daily learning loop" },
-              { end: 1, suffix: " plan", label: "Personalized to you" },
+              { end: 500, suffix: "+", label: "Bilingual MCQs open on signup" },
+              { end: 30, suffix: " days", label: "Free trial · no card needed" },
+              { end: 2, suffix: "/day", label: "Free Mains AI evals on trial" },
             ].map((s) => (
               <div key={s.label}>
                 <div className="text-3xl font-black text-[#085041]">

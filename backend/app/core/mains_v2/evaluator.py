@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-EVAL_PROMPT_VERSION = "v1.2"
+EVAL_PROMPT_VERSION = "v1.3"
 _DEFAULT_GEMINI_CANDIDATES = [
     "gemini-flash-lite-latest",
     "gemini-flash-latest",
@@ -466,7 +466,7 @@ def _build_eval_prompt(
     optional_note = (
         "This is a UPSC Anthropology Optional answer. Strongly evaluate presence of anthropological thinkers/scholars, ethnographic examples, tribal case studies, definitions, and neatly labeled diagrams."
         if is_optional
-        else f"Evaluate as a strict UPSC Mains {gs_paper} ({subject}) examiner using realistic coaching-institute scoring (good 10-marker ~4.5-6/10, good 15-marker ~6.5-8.5/15; missing the directive caps score near 40%)."
+        else f"Evaluate as a STRICT UPSC Mains {gs_paper} ({subject}) examiner using realistic real-exam bands — NEVER inflate scores for neat bullets or effort alone. For 10-markers: average decent = 3.5-4.5/10, good substantiated = 4.5-5.5/10, rare topper-grade = 6.0-6.5+/10. For 15-markers: average decent = 5.5-6.5/15, good = 7.0-8.5/15, rare topper-grade = 9.0-10.0+/15. Missing the directive or leaving a sub-part blank caps score at <=40%. Prioritize exact exam-hall additions (Articles, committees, data, diagrams) over heavy literary rewrites."
     )
     model_block = (
         f"FOUNDER MODEL ANSWER REFERENCE:\n{model_answer.strip()}\n(Compare the student's coverage directly against this reference.)"

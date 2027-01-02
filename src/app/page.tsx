@@ -2,9 +2,9 @@ import { SaritHome } from "@/components/marketing/SaritHome";
 import { pageMeta } from "@/lib/seo";
 
 export const metadata = pageMeta({
-  title: "Sarit Classes — AI-Driven UPSC Preparation Platform",
+  title: "UPSC Command — Prelims Forensic Tests & Instant Mains Evaluation",
   description:
-    "Stop juggling tabs, PDFs and apps. Sarit Classes keeps your UPSC lessons, doubts, maps, MCQs, tracking and revision in one personalized daily loop — honestly.",
+    "Solve timed bilingual (English & Hindi) UPSC Prelims MCQs with confidence and mark-leak diagnostics, and get strict AI evaluation on handwritten Mains answers. Free for 30 days.",
   path: "/",
 });
 

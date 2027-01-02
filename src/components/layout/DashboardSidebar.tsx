@@ -16,6 +16,7 @@ import { useAuth } from '@/lib/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { activateUpscMasterPass } from '@/lib/upsc/masterPass';
 import { gsLmsService, type GsSubjectAvailabilityOut } from '@/services/api/gsLmsService';
+import { apiClient } from '@/services/api/client';
 
 interface SidebarProps {
   isAdmin?: boolean;
@@ -34,6 +35,7 @@ export function DashboardSidebar({ isAdmin = false, isOpen = false, onClose }: S
   const currentTab = currentSearchParams.get('tab');
   const exam = examFromPathname(pathname);
   const { openSlugs: openSubjectSlugs, subjects: apiSubjects } = useOpenSubjectSlugs(!isAdmin && !!user, exam);
+  const trialDaysLeft = useSoftTrialDaysLeft(!isAdmin && !!user);
   const subjectNavItems = subjectNavItemsFor(apiSubjects, exam);
   const subjectSlug = (item: StudentNavItem) => item.slug ?? item.href.split('/').pop() ?? '';
 
@@ -185,6 +187,17 @@ export function DashboardSidebar({ isAdmin = false, isOpen = false, onClose }: S
             </div>
           ) : null}
 
+          {!hasMasterAccess && trialDaysLeft !== null && (
+            <div className="rounded-lg border border-[#cde5d7] bg-[#eef6f1] px-3.5 py-2.5 text-xs text-[#1a3a2a]">
+              <p className="font-black uppercase tracking-[0.12em] text-[#1d9e75]">
+                {trialDaysLeft > 0 ? `Free Trial · ${trialDaysLeft}d left` : 'Trial Window Ended'}
+              </p>
+              <p className="mt-0.5 text-[11px] font-semibold text-[#476258]">
+                Full Prelims + Mains access is open free during our pilot.
+              </p>
+            </div>
+          )}
+
           <div className="rounded-lg border border-[#dcd5c7] bg-[#f7f4ee] p-4">
             <div className="mb-4 flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-white">
@@ -260,4 +273,27 @@ function useOpenSubjectSlugs(enabled: boolean, exam: string): {
     };
   }, [enabled, exam]);
   return state;
+}
+
+
+function useSoftTrialDaysLeft(enabled: boolean): number | null {
+  const [daysLeft, setDaysLeft] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    apiClient
+      .get('/entitlements/me')
+      .then((res) => {
+        const d = res?.data?.data?.trial_days_left;
+        const src = res?.data?.data?.source;
+        if (!cancelled && typeof d === 'number' && (src === 'open' || src === 'trial' || src === 'expired')) {
+          setDaysLeft(d);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
+  return daysLeft;
 }

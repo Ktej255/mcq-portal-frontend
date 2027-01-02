@@ -152,6 +152,12 @@ def _is_admin(user: User) -> bool:
 def _can_access_assignment(db: Session, assignment_id: int, user: User) -> bool:
     if _is_admin(user):
         return True
+    assignment = db.query(MainsAssignment.status).filter(MainsAssignment.id == assignment_id).first()
+    if not assignment:
+        return False
+    # Any PUBLISHED Mains paper is automatically open to all signed-up students.
+    if assignment[0] == "PUBLISHED":
+        return True
     hit = (
         db.query(MainsAssignmentTarget.id)
         .filter(
@@ -161,6 +167,49 @@ def _can_access_assignment(db: Session, assignment_id: int, user: User) -> bool:
         .first()
     )
     return hit is not None
+
+
+def _mains_quota_info(db: Session, user: User) -> dict[str, Any]:
+    """Free-trial daily Mains eval cap (UTC day). Failed NEEDS_RETRY evals do NOT count."""
+    from app.api.dependencies import resolve_access
+    from app.core.config import settings
+
+    if _is_admin(user):
+        return {"usedToday": 0, "dailyLimit": None, "remainingToday": None, "unlimited": True}
+    access = resolve_access(user, db)
+    if access.source == "subscription":
+        return {"usedToday": 0, "dailyLimit": None, "remainingToday": None, "unlimited": True}
+
+    cap = max(1, int(getattr(settings, "FREE_TRIAL_DAILY_MAINS_CAP", 2) or 2))
+    day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    used = (
+        db.query(func.count(MainsEvaluation.id))
+        .filter(
+            MainsEvaluation.student_id == user.id,
+            MainsEvaluation.created_at >= day_start,
+        )
+        .scalar()
+        or 0
+    )
+    return {
+        "usedToday": int(used),
+        "dailyLimit": cap,
+        "remainingToday": max(0, cap - int(used)),
+        "unlimited": False,
+    }
+
+
+def _enforce_daily_mains_cap(db: Session, user: User) -> None:
+    info = _mains_quota_info(db, user)
+    if not info["unlimited"] and (info["remainingToday"] or 0) <= 0:
+        cap = info["dailyLimit"]
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"You've used your {cap} free Mains evaluations today. "
+                "Your pages are safely saved — next free evaluation unlocks at 00:00 UTC."
+            ),
+        )
 
 
 def _get_or_create_submission(
@@ -276,13 +325,8 @@ def list_assigned_mains(
 ):
     q = db.query(MainsAssignment).filter(MainsAssignment.status != "ARCHIVED")
     if not _is_admin(current_user):
-        q = q.join(
-            MainsAssignmentTarget,
-            MainsAssignmentTarget.assignment_id == MainsAssignment.id,
-        ).filter(
-            MainsAssignmentTarget.user_id == current_user.id,
-            MainsAssignment.status == "PUBLISHED",
-        )
+        # Open-signup catalog: all PUBLISHED Mains assignments appear for every student.
+        q = q.filter(MainsAssignment.status == "PUBLISHED")
     assignments = q.order_by(MainsAssignment.scheduled_date.desc().nullslast(), MainsAssignment.created_at.desc()).all()
 
     items = []
@@ -377,6 +421,7 @@ def get_mains_assignment_detail(
             for q in a.questions
         ],
         "unassignedPages": [_serialize_page(p) for p in unassigned_pages],
+        "dailyEvalQuota": _mains_quota_info(db, current_user),
     }
 
 
@@ -885,6 +930,7 @@ def submit_question_answer(
             )
     sub.submitted_at = datetime.now(timezone.utc)
     db.commit()
+    _enforce_daily_mains_cap(db, current_user)
     override_text = payload.ocrOverrideText.strip() if payload.ocrOverrideText and payload.ocrOverrideText.strip() else None
     return {"submission": _execute_evaluation(db, sub, a, q, ocr_override_text=override_text)}
 
@@ -902,6 +948,7 @@ def retry_submission_evaluation(
     q = db.query(MainsAssignmentQuestion).filter(MainsAssignmentQuestion.id == sub.question_id).first()
     if not a or not q:
         raise HTTPException(status_code=404, detail="Question context missing")
+    _enforce_daily_mains_cap(db, current_user)
     return {"submission": _execute_evaluation(db, sub, a, q)}
 
 

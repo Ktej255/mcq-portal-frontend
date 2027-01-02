@@ -158,6 +158,12 @@ export interface MainsAssignmentDetail {
   scheduledDate: string | null;
   questions: MainsQuestion[];
   unassignedPages: MainsPage[];
+  dailyEvalQuota?: {
+    usedToday: number;
+    dailyLimit: number | null;
+    remainingToday: number | null;
+    unlimited: boolean;
+  };
 }
 
 export interface MainsProgress {

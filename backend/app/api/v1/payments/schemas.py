@@ -1,31 +1,16 @@
-"""Pydantic request/response schemas for the Cashfree Payment Integration API.
-
-These schemas define the data contracts for all payment endpoints — order
-creation, subscription queries, order history, refund requests, and error
-responses.
-
-Requirements: 1.3, 4.4, 9.2
-"""
+"""Pydantic request/response schemas for the Cashfree Payment Integration API."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
 VALID_PLAN_TIERS = ("foundation", "plus", "pro", "ultimate")
 VALID_BILLING_CYCLES = ("monthly", "yearly", "two-year", "three-year")
 
-
-# ---------------------------------------------------------------------------
-# Request schemas
-# ---------------------------------------------------------------------------
 
 class CreateOrderRequest(BaseModel):
     """Request body for creating a new payment order."""
@@ -34,6 +19,10 @@ class CreateOrderRequest(BaseModel):
 
     plan_tier: str = Field(..., description="Subscription plan tier")
     billing_cycle: str = Field(..., description="Billing cycle duration")
+    customer_phone: Optional[str] = Field(
+        default=None,
+        description="Student 10-digit Indian mobile number for Cashfree checkout receipts",
+    )
 
     @field_validator("plan_tier")
     @classmethod
@@ -55,6 +44,20 @@ class CreateOrderRequest(BaseModel):
             )
         return v
 
+    @field_validator("customer_phone")
+    @classmethod
+    def validate_customer_phone(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        digits = re.sub(r"\D", "", v)
+        if len(digits) == 12 and digits.startswith("91"):
+            digits = digits[2:]
+        if not digits:
+            return None
+        if len(digits) != 10:
+            raise ValueError("Please provide a valid 10-digit mobile number.")
+        return digits
+
 
 class RefundRequest(BaseModel):
     """Request body for initiating a refund (admin-only)."""
@@ -68,13 +71,7 @@ class RefundRequest(BaseModel):
     )
 
 
-# ---------------------------------------------------------------------------
-# Response schemas
-# ---------------------------------------------------------------------------
-
 class CreateOrderResponse(BaseModel):
-    """Response after successfully creating a payment order."""
-
     order_id: str
     payment_session_id: str
     amount: int
@@ -84,9 +81,7 @@ class CreateOrderResponse(BaseModel):
 
 
 class SubscriptionResponse(BaseModel):
-    """Current subscription status for the authenticated student."""
-
-    status: str  # active | inactive | superseded | cancelled | expired
+    status: str
     plan_tier: Optional[str] = None
     billing_cycle: Optional[str] = None
     start_date: Optional[datetime] = None
@@ -96,20 +91,16 @@ class SubscriptionResponse(BaseModel):
 
 
 class OrderHistoryItem(BaseModel):
-    """A single order in the student's payment history."""
-
     order_id: str
     plan_tier: str
     billing_cycle: str
     amount: int
-    status: str  # pending | paid | failed | expired
+    status: str
     refund_status: Optional[str] = None
     created_at: datetime
 
 
 class OrderHistoryResponse(BaseModel):
-    """Paginated list of student orders."""
-
     orders: list[OrderHistoryItem] = []
     total: int
     page: int
@@ -117,7 +108,5 @@ class OrderHistoryResponse(BaseModel):
 
 
 class ErrorResponse(BaseModel):
-    """Structured error response for payment endpoints."""
-
     code: str
     message: str

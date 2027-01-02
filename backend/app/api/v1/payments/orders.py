@@ -28,6 +28,8 @@ from app.api.v1.payments.schemas import (
     OrderHistoryItem,
     OrderHistoryResponse,
 )
+from app.core.config import settings
+from app.core.payments.config import cashfree_config
 from app.core.payments.models import PaymentOrder
 from app.core.payments.pricing import compute_plan_amount
 from app.core.payments.service import CashfreePaymentService, CashfreeServiceError
@@ -137,14 +139,26 @@ def create_order(
     db.refresh(payment_order)
 
     # Step 6: Call Cashfree to create payment order
+    raw_phone = body.customer_phone or getattr(current_user, "phone", None) or ""
+    clean_phone = "".join(ch for ch in str(raw_phone) if ch.isdigit())[-10:]
+    if len(clean_phone) != 10:
+        if cashfree_config.environment == "production":
+            payment_order.status = "failed"
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"code": "PHONE_REQUIRED", "message": "A valid 10-digit mobile number is required to complete checkout."},
+            )
+        clean_phone = "9999999999"
+    base_url = (settings.FRONTEND_BASE_URL or "https://upsc-command.vercel.app").rstrip("/")
     try:
         result = payment_service.create_order(
             order_id=order_id,
             amount=amount,
             customer_id=current_user.google_uid,
             customer_email=current_user.email or "",
-            customer_phone="9999999999",  # Placeholder; Cashfree requires phone
-            return_url=f"https://saritlearn.com/upsc/pricing/checkout?order_id={order_id}",
+            customer_phone=clean_phone,
+            return_url=f"{base_url}/upsc/pricing/checkout?order_id={order_id}",
         )
     except CashfreeServiceError as exc:
         logger.error(

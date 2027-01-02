@@ -730,9 +730,15 @@ export default function MainsAssignmentWorkspacePage() {
   const handleRetry = async (submissionId: number, qid: number) => {
     setEvalElapsed(0);
     setEvaluatingQid(qid);
+    setActionMsg(null);
     try {
       await mainsService.retrySubmission(submissionId);
       await load();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        'Retry could not run right now. Your pages are safely saved.';
+      setActionMsg(msg);
     } finally {
       setEvaluatingQid(null);
     }
@@ -775,7 +781,25 @@ export default function MainsAssignmentWorkspacePage() {
               {detail.gsPaper} · {detail.subject} · {detail.questions.length} question(s)
             </p>
           </div>
-          <div className="inline-flex rounded-lg border border-[#dcd5c7] bg-[#f7f4ee] p-0.5 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-2">
+            {detail.dailyEvalQuota && (
+              <span
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${
+                  detail.dailyEvalQuota.unlimited
+                    ? 'border-[#cde5d7] bg-[#eef6f1] text-[#1a3a2a]'
+                    : (detail.dailyEvalQuota.remainingToday ?? 0) > 0
+                      ? 'border-[#d6e7de] bg-[#eef6f1] text-[#1a3a2a]'
+                      : 'border-amber-300 bg-amber-50 text-amber-900'
+                }`}
+              >
+                {detail.dailyEvalQuota.unlimited
+                  ? 'Evals: Unlimited'
+                  : (detail.dailyEvalQuota.remainingToday ?? 0) > 0
+                    ? `${detail.dailyEvalQuota.remainingToday}/${detail.dailyEvalQuota.dailyLimit} free evals left today`
+                    : `Daily limit reached (${detail.dailyEvalQuota.dailyLimit}/${detail.dailyEvalQuota.dailyLimit}) · resets 00:00 UTC`}
+              </span>
+            )}
+            <div className="inline-flex rounded-lg border border-[#dcd5c7] bg-[#f7f4ee] p-0.5 text-xs font-semibold">
             <button
               type="button"
               onClick={() => setMedium('EN')}
@@ -790,6 +814,7 @@ export default function MainsAssignmentWorkspacePage() {
             >
               हिन्दी
             </button>
+            </div>
           </div>
         </div>
 
