@@ -31,13 +31,13 @@ function floatToPcm16Base64(input: Float32Array): string {
   return btoa(binary);
 }
 
-function base64Pcm16ToFloat32(b64: string): Float32Array {
+function base64Pcm16ToFloat32(b64: string): Float32Array<ArrayBuffer> {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   const view = new DataView(bytes.buffer);
   const samples = Math.floor(bytes.length / 2);
-  const out = new Float32Array(samples);
+  const out = new Float32Array(new ArrayBuffer(samples * 4));
   for (let i = 0; i < samples; i++) {
     out[i] = view.getInt16(i * 2, true) / 0x8000;
   }
