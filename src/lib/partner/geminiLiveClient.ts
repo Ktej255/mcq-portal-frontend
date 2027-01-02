@@ -1,5 +1,5 @@
 /**
- * Browser-side Gemini Live API WebSocket client (BidiGenerateContent).
+ * Browser-side Gemini Live API WebSocket client (BidiGenerateContent) with Function Calling.
  * Uses ONLY short-lived ephemeral tokens minted by `POST /api/v1/partner/live-token`.
  * Zero permanent API keys ever enter browser code.
  */
@@ -12,8 +12,75 @@ export interface GeminiLiveSessionOptions {
   systemInstruction: string;
   onState: (state: LiveClientState) => void;
   onTranscript?: (role: "partner", text: string) => void;
+  onToolCall?: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   onError: (msg: string) => void;
 }
+
+const JARVIS_FUNCTION_DECLARATIONS = [
+  {
+    name: "navigate",
+    description: "Open a portal page inside UPSC Command.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        route: {
+          type: "STRING",
+          enum: ["/simulation/lobby", "/mistakes", "/mains-writing", "/journey", "/history", "/monthly-report"],
+        },
+      },
+      required: ["route"],
+    },
+  },
+  {
+    name: "build_custom_test",
+    description: "Assemble and open a private balanced Prelims drill from live published MCQs.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        questionCount: { type: "INTEGER", description: "10 to 30 questions (default 20)" },
+        topicHint: { type: "STRING", description: "Optional subject or topic keyword" },
+      },
+    },
+  },
+  {
+    name: "mark_topic_studied",
+    description: "Mark a planned topic as studied on this IST week's Journey plan.",
+    parameters: {
+      type: "OBJECT",
+      properties: { topicQuery: { type: "STRING" } },
+      required: ["topicQuery"],
+    },
+  },
+  {
+    name: "get_calibration",
+    description: "Fetch the student's real confidence-vs-accuracy calibration across submitted attempts.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "get_weekly_progress",
+    description: "Fetch how many planned topics are done this IST week.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "get_mistake_summary",
+    description: "Fetch total wrong questions and top 3 weakest topics from the Mistake Bank.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "generate_weekly_report",
+    description: "Generate and save this week's Prelims + Mains outcome summary card.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "get_subject_readiness",
+    description: "Check exact live published test and question counts for a GS subject.",
+    parameters: {
+      type: "OBJECT",
+      properties: { subjectQuery: { type: "STRING" } },
+      required: ["subjectQuery"],
+    },
+  },
+];
 
 function floatToPcm16Base64(input: Float32Array): string {
   const buf = new ArrayBuffer(input.length * 2);
@@ -81,6 +148,11 @@ export class GeminiLiveVoiceClient {
               systemInstruction: {
                 parts: [{ text: this.opts.systemInstruction }],
               },
+              tools: [
+                {
+                  functionDeclarations: JARVIS_FUNCTION_DECLARATIONS,
+                },
+              ],
             },
           }),
         );
@@ -92,6 +164,9 @@ export class GeminiLiveVoiceClient {
         try {
           const raw = typeof event.data === "string" ? event.data : await (event.data as Blob).text();
           const msg = JSON.parse(raw) as {
+            toolCall?: {
+              functionCalls?: { id?: string; name?: string; args?: Record<string, unknown> }[];
+            };
             serverContent?: {
               interrupted?: boolean;
               turnComplete?: boolean;
@@ -100,6 +175,31 @@ export class GeminiLiveVoiceClient {
               };
             };
           };
+
+          // Handle real-time voice function calls -> run typed app tool -> send toolResponse
+          const fcs = msg.toolCall?.functionCalls;
+          if (Array.isArray(fcs) && fcs.length > 0 && this.opts.onToolCall) {
+            const functionResponses = [];
+            for (const fc of fcs) {
+              const name = fc.name ?? "";
+              let responseObj: Record<string, unknown> = { ok: false };
+              try {
+                responseObj = await this.opts.onToolCall(name, fc.args ?? {});
+              } catch {
+                responseObj = { ok: false, error: "Action could not complete right now." };
+              }
+              functionResponses.push({
+                id: fc.id,
+                name,
+                response: responseObj,
+              });
+            }
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
+            }
+            return;
+          }
+
           const sc = msg.serverContent;
           if (!sc) return;
           if (sc.interrupted) {

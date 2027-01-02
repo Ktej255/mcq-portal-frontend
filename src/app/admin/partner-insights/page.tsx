@@ -19,6 +19,11 @@ interface PartnerReport {
   recentOnboarding: { id: number; userId: number; medium: string; optionalSubject: string | null; weeklyGoalText: string | null; createdAt: string | null }[];
 }
 
+interface SystemHealth {
+  checks: { key: string; label: string; status: string }[];
+  counts: Record<string, number>;
+}
+
 interface StorageStatus {
   supabase_hot_configured: boolean;
   gdrive_cold_configured: boolean;
@@ -31,6 +36,7 @@ interface StorageStatus {
 export default function AdminPartnerInsightsPage() {
   const [data, setData] = useState<PartnerReport | null>(null);
   const [storage, setStorage] = useState<StorageStatus | null>(null);
+  const [sysHealth, setSysHealth] = useState<SystemHealth | null>(null);
   const [days, setDays] = useState(30);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,14 +52,16 @@ export default function AdminPartnerInsightsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [res, digRes, stRes] = await Promise.all([
+      const [res, digRes, stRes, hRes] = await Promise.all([
         apiClient.get(`/admin/partner/report?days=${windowDays}`),
         apiClient.get("/admin/partner/daily-digest").catch(() => null),
         apiClient.get("/admin/mains/readiness").catch(() => null),
+        apiClient.get("/admin/partner/system-health").catch(() => null),
       ]);
       setData(res.data as PartnerReport);
       if (digRes?.data?.students) setDigest(digRes.data.students);
       if (stRes?.data) setStorage(stRes.data as StorageStatus);
+      if (hRes?.data) setSysHealth(hRes.data as SystemHealth);
     } catch {
       setError("Could not load Study Partner intelligence report.");
     } finally {
@@ -170,6 +178,38 @@ export default function AdminPartnerInsightsPage() {
               <p className="mt-1 text-2xl font-black text-[#13251d] tabular-nums">{data.recentOnboarding.length}</p>
             </div>
           </div>
+
+          {/* Jarvis Software Readiness Checklist */}
+          {sysHealth && (
+            <div className="rounded-2xl border border-[#e2ddd1] bg-white p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-black text-[#13251d]">Jarvis Software Readiness Checklist (Excluding Content)</h2>
+                <span className="text-[11px] font-bold text-[#5b665f]">
+                  {sysHealth.checks.filter((c) => c.status === "LIVE").length} live ·{" "}
+                  {sysHealth.checks.filter((c) => c.status === "CODE_READY_NEEDS_ENV").length} code-ready awaiting env ·{" "}
+                  {sysHealth.checks.filter((c) => c.status === "CLOSED_BY_FOUNDER").length} closed by founder
+                </span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                {sysHealth.checks.map((c) => (
+                  <div key={c.key} className="flex items-center justify-between gap-2 rounded-lg border border-[#f0ebe0] bg-[#fcf9f2] px-3 py-2">
+                    <span className="font-semibold text-[#13251d] leading-snug">{c.label}</span>
+                    <span
+                      className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-black ${
+                        c.status === "LIVE"
+                          ? "bg-emerald-100 text-emerald-900"
+                          : c.status === "CLOSED_BY_FOUNDER"
+                            ? "bg-slate-200 text-slate-800"
+                            : "bg-amber-100 text-amber-950"
+                      }`}
+                    >
+                      {c.status === "LIVE" ? "LIVE" : c.status === "CLOSED_BY_FOUNDER" ? "CLOSED" : "AWAITING ENV"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Weekly Self-Learning Founder Memo + Storage Card */}
           <div className="grid gap-4 lg:grid-cols-2">

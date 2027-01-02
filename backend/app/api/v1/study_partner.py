@@ -673,6 +673,144 @@ def _subject_readiness_summary(db: Session, subject_query: str) -> dict[str, Any
     return {"subject": row.subj, "tests": int(row.t_cnt or 0), "questions": int(row.q_cnt or 0)}
 
 
+
+def _mistake_summary(db: Session, user_id: int) -> dict[str, Any]:
+    rows = db.execute(
+        text("""
+            SELECT t.name AS topic_name, COUNT(DISTINCT aa.question_id) AS wrong_cnt
+            FROM public.attempt_answers aa
+            JOIN public.attempts a ON a.id = aa.attempt_id
+            JOIN public.questions q ON q.id = aa.question_id
+            JOIN public.topics t ON t.id = q.topic_id
+            WHERE a.user_id = :uid
+              AND a.status = 'SUBMITTED'
+              AND a.is_deleted = FALSE
+              AND aa.selected_option IS NOT NULL
+              AND COALESCE(aa.is_skipped, FALSE) = FALSE
+              AND UPPER(aa.selected_option) <> UPPER(q.correct_option)
+            GROUP BY t.name
+            ORDER BY wrong_cnt DESC
+            LIMIT 3
+        """),
+        {"uid": user_id},
+    ).fetchall()
+    total_wrong = int(
+        db.execute(
+            text("""
+                SELECT COUNT(DISTINCT aa.question_id)
+                FROM public.attempt_answers aa
+                JOIN public.attempts a ON a.id = aa.attempt_id
+                JOIN public.questions q ON q.id = aa.question_id
+                WHERE a.user_id = :uid
+                  AND a.status = 'SUBMITTED'
+                  AND a.is_deleted = FALSE
+                  AND aa.selected_option IS NOT NULL
+                  AND COALESCE(aa.is_skipped, FALSE) = FALSE
+                  AND UPPER(aa.selected_option) <> UPPER(q.correct_option)
+            """),
+            {"uid": user_id},
+        ).scalar()
+        or 0
+    )
+    return {
+        "totalWrong": total_wrong,
+        "weakTopics": [{"topic": r.topic_name, "wrongCount": int(r.wrong_cnt or 0)} for r in rows],
+    }
+
+
+def _create_notification(
+    db: Session,
+    *,
+    user_id: int,
+    kind: str,
+    title: str,
+    body: str,
+    cta_route: Optional[str] = None,
+) -> int:
+    nid = int(
+        db.execute(
+            text("""
+                INSERT INTO public.student_notifications (user_id, kind, title, body, cta_route, is_read, created_at)
+                VALUES (:uid, :kind, :title, :body, :cta, FALSE, NOW())
+                RETURNING id
+            """),
+            {"uid": user_id, "kind": kind[:32], "title": title[:180], "body": body[:1500], "cta": (cta_route or "")[:160] or None},
+        ).scalar_one()
+    )
+    db.commit()
+    return nid
+
+
+def _send_telegram_message(chat_id: str, text_msg: str) -> bool:
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    if not token or not chat_id:
+        return False
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            r = client.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text_msg[:4000]},
+            )
+        return r.status_code == 200
+    except Exception as exc:
+        logger.warning("Telegram dispatch skipped: %s", type(exc).__name__)
+        return False
+
+
+def _weekly_outcome_card(db: Session, user: User) -> dict[str, Any]:
+    today = _today_ist()
+    monday = today - timedelta(days=today.weekday())
+    week_start_utc = datetime(monday.year, monday.month, monday.day, tzinfo=_IST_TZ).astimezone(timezone.utc)
+    p_stats = db.execute(
+        text("""
+            SELECT COUNT(DISTINCT a.id) AS attempts_cnt,
+                   COUNT(aa.id) FILTER (WHERE aa.selected_option IS NOT NULL AND COALESCE(aa.is_skipped, FALSE) = FALSE) AS answered,
+                   COUNT(aa.id) FILTER (WHERE aa.is_correct = TRUE) AS correct
+            FROM public.attempts a
+            LEFT JOIN public.attempt_answers aa ON aa.attempt_id = a.id
+            WHERE a.user_id = :uid AND a.status = 'SUBMITTED' AND a.is_deleted = FALSE
+              AND COALESCE(a.end_time, a.start_time) >= :ws
+        """),
+        {"uid": user.id, "ws": week_start_utc},
+    ).fetchone()
+    mains_cnt = int(
+        db.execute(
+            text("SELECT COUNT(*) FROM public.mains_evaluations WHERE student_id = :uid AND created_at >= :ws"),
+            {"uid": user.id, "ws": week_start_utc},
+        ).scalar()
+        or 0
+    )
+    wp = _weekly_progress_summary(db, user)
+    ms = _mistake_summary(db, user.id)
+    ans = int(p_stats.answered or 0) if p_stats else 0
+    cor = int(p_stats.correct or 0) if p_stats else 0
+    acc = round((cor / ans) * 100.0, 1) if ans > 0 else 0.0
+    weak_top = ms["weakTopics"][0]["topic"] if ms["weakTopics"] else "None yet"
+    return {
+        "weekStart": monday.isoformat(),
+        "prelimsAttempts": int(p_stats.attempts_cnt or 0) if p_stats else 0,
+        "answeredQuestions": ans,
+        "accuracyPct": acc,
+        "mainsEvaluated": mains_cnt,
+        "plannedTopicsDone": wp["done"],
+        "plannedTopicsTotal": wp["total"],
+        "weakestTopic": weak_top,
+    }
+
+
+def _verify_cron_secret(x_cron_secret: Optional[str], authorization: Optional[str]) -> None:
+    import hmac as _hmac
+    expected = (os.getenv("CRON_SECRET") or "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="CRON_SECRET is not configured yet.")
+    bearer = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer = authorization[7:].strip()
+    supplied = (x_cron_secret or bearer or "").strip()
+    if not supplied or not _hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Invalid cron secret.")
+
+
 def _build_student_context(db: Session, user: User) -> dict[str, Any]:
     all_tests = (
         db.query(Test.id, Test.title, Test.medium, Test.test_type, Test.duration_minutes)
@@ -1074,6 +1212,8 @@ If the student says they finished/completed reading a topic, use action.type="ma
 If the student asks about their confidence, overconfidence, guessing accuracy, or answer-change stats, use action.type="get_calibration".
 If the student asks how much of this week's plan is done, use action.type="get_weekly_progress".
 If the student asks how many tests or questions exist for a subject (e.g. Polity, History, Environment), use action.type="get_subject_readiness" with subjectQuery — backend verifies live Postgres counts honestly.
+If the student asks which topics they are weakest in or asks for a mistake summary, use action.type="get_mistake_summary".
+If the student asks for their weekly report or weekly summary outcome, use action.type="generate_weekly_report".
 
 ALLOWED ROUTES for navigate:
 /simulation/lobby, /mistakes, /mains-writing, /journey, /history, /monthly-report
@@ -1089,7 +1229,7 @@ Return STRICT JSON ONLY (no markdown):
   "reply": "Short helpful response",
   "feature_key": "assigned_mcqs | mistakes | mains_writing | journey | reports | monthly_report | preferences | custom_drill | productivity | feature_gap",
   "action": {{
-    "type": "none | navigate | start_test | build_custom_test | open_mains | update_preferences | add_weekly_topic | mark_topic_studied | get_calibration | get_weekly_progress | get_subject_readiness | log_feature_gap",
+    "type": "none | navigate | start_test | build_custom_test | open_mains | update_preferences | add_weekly_topic | mark_topic_studied | get_calibration | get_weekly_progress | get_subject_readiness | get_mistake_summary | generate_weekly_report | log_feature_gap",
     "route": null,
     "testId": null,
     "questionCount": null,
@@ -1281,6 +1421,39 @@ Return STRICT JSON ONLY (no markdown):
                 if use_med == "HI"
                 else f"{sr['subject']} currently has {sr['tests']} live test(s) with {sr['questions']} published questions."
             )
+    elif atype == "get_mistake_summary":
+        ms = _mistake_summary(db, current_user.id)
+        safe_action = {"type": "get_mistake_summary", "mistakeSummary": ms}
+        if ms["totalWrong"] == 0:
+            reply = (
+                "अभी आपके मिस्टेक बैंक में कोई गलत प्रश्न नहीं है। पहला टेस्ट देकर शुरुआत करें!"
+                if use_med == "HI"
+                else "Your Mistake Bank is currently empty. Complete a Prelims test to start tracking weak topics."
+            )
+        else:
+            top = ", ".join(f"{w['topic']} ({w['wrongCount']})" for w in ms["weakTopics"][:3])
+            reply = (
+                f"आपके मिस्टेक बैंक में {ms['totalWrong']} गलत प्रश्न हैं। सबसे कमजोर विषय: {top}।"
+                if use_med == "HI"
+                else f"You have {ms['totalWrong']} wrong questions in your Mistake Bank. Weakest topics: {top}."
+            )
+    elif atype == "generate_weekly_report":
+        wc = _weekly_outcome_card(db, current_user)
+        title = f"Weekly Outcome ({wc['weekStart']})"
+        body_en = (
+            f"Prelims: {wc['prelimsAttempts']} attempt(s), {wc['answeredQuestions']} Qs ({wc['accuracyPct']}% accuracy). "
+            f"Mains: {wc['mainsEvaluated']} evaluated. Plan: {wc['plannedTopicsDone']}/{wc['plannedTopicsTotal']} topics studied. "
+            f"Weakest area: {wc['weakestTopic']}."
+        )
+        body_hi = (
+            f"प्रीलिम्स: {wc['prelimsAttempts']} प्रयास, {wc['answeredQuestions']} प्रश्न ({wc['accuracyPct']}% एक्यूरेसी)। "
+            f"मेन्स: {wc['mainsEvaluated']} मूल्यांकन। प्लान: {wc['plannedTopicsDone']}/{wc['plannedTopicsTotal']} टॉपिक पूरे। "
+            f"सबसे कमजोर विषय: {wc['weakestTopic']}।"
+        )
+        msg_body = body_hi if use_med == "HI" else body_en
+        _create_notification(db, user_id=current_user.id, kind="weekly_summary", title=title, body=msg_body, cta_route="/monthly-report")
+        safe_action = {"type": "generate_weekly_report", "weeklyOutcome": wc}
+        reply = msg_body
     elif atype == "log_feature_gap":
         gap_txt = str(raw_action.get("gapSummary") or body.message).strip()[:400]
         safe_action = {"type": "log_feature_gap", "gapSummary": gap_txt}
@@ -1889,3 +2062,312 @@ def get_admin_daily_digest(db: Session = Depends(get_db)):
             "readyMessage": msg,
         })
     return {"generatedAt": datetime.now(timezone.utc).isoformat(), "students": items}
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 (Jarvis Software Complete): Proactive Inbox, Telegram & System Health
+# ---------------------------------------------------------------------------
+@router.get("/notifications")
+def list_partner_notifications(
+    limit: int = Query(default=20, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    rows = db.execute(
+        text("""
+            SELECT id, kind, title, body, cta_route, is_read, created_at
+            FROM public.student_notifications
+            WHERE user_id = :uid
+            ORDER BY created_at DESC, id DESC
+            LIMIT :lim
+        """),
+        {"uid": current_user.id, "lim": limit},
+    ).fetchall()
+    unread = int(
+        db.execute(
+            text("SELECT COUNT(*) FROM public.student_notifications WHERE user_id = :uid AND is_read = FALSE"),
+            {"uid": current_user.id},
+        ).scalar()
+        or 0
+    )
+    return {
+        "unreadCount": unread,
+        "notifications": [
+            {
+                "id": int(r.id),
+                "kind": r.kind,
+                "title": r.title,
+                "body": r.body,
+                "ctaRoute": r.cta_route,
+                "isRead": bool(r.is_read),
+                "createdAt": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.post("/notifications/{notif_id}/read")
+def mark_notification_read(
+    notif_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    db.execute(
+        text("UPDATE public.student_notifications SET is_read = TRUE WHERE id = :nid AND user_id = :uid"),
+        {"nid": notif_id, "uid": current_user.id},
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/notifications/read-all")
+def mark_all_notifications_read(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    db.execute(
+        text("UPDATE public.student_notifications SET is_read = TRUE WHERE user_id = :uid AND is_read = FALSE"),
+        {"uid": current_user.id},
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/telegram/status")
+def get_telegram_status(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    bot_tok = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    bot_user = (os.getenv("TELEGRAM_BOT_USERNAME") or "").strip().lstrip("@")
+    row = db.execute(
+        text("SELECT chat_id, username, link_code, linked_at FROM public.student_telegram_links WHERE user_id = :uid"),
+        {"uid": current_user.id},
+    ).fetchone()
+    linked = bool(row and row.chat_id)
+    code = row.link_code if row else None
+    start_url = f"https://t.me/{bot_user}?start={code}" if (bot_user and code and not linked) else None
+    return {
+        "botConfigured": bool(bot_tok),
+        "botUsername": bot_user or None,
+        "linked": linked,
+        "username": row.username if row else None,
+        "linkCode": code if not linked else None,
+        "startUrl": start_url,
+        "linkedAt": row.linked_at.isoformat() if (row and row.linked_at) else None,
+    }
+
+
+@router.post("/telegram/link-code")
+def create_telegram_link_code(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import secrets
+    code = "upsc_" + secrets.token_hex(6)
+    db.execute(
+        text("""
+            INSERT INTO public.student_telegram_links (user_id, link_code, created_at)
+            VALUES (:uid, :code, NOW())
+            ON CONFLICT (user_id) DO UPDATE SET
+                link_code = EXCLUDED.link_code,
+                chat_id = NULL,
+                linked_at = NULL
+        """),
+        {"uid": current_user.id, "code": code},
+    )
+    db.commit()
+    bot_user = (os.getenv("TELEGRAM_BOT_USERNAME") or "").strip().lstrip("@")
+    bot_tok = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    return {
+        "botConfigured": bool(bot_tok),
+        "linkCode": code,
+        "startUrl": f"https://t.me/{bot_user}?start={code}" if bot_user else None,
+    }
+
+
+@router.post("/telegram/disconnect")
+def disconnect_telegram(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    db.execute(text("DELETE FROM public.student_telegram_links WHERE user_id = :uid"), {"uid": current_user.id})
+    db.commit()
+    return {"disconnected": True}
+
+
+@router.post("/telegram/webhook")
+def telegram_bot_webhook(
+    payload: dict[str, Any],
+    x_telegram_secret: Optional[str] = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
+    db: Session = Depends(get_db),
+):
+    import hmac as _hmac
+    expected = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+    if expected and (not x_telegram_secret or not _hmac.compare_digest(x_telegram_secret.strip(), expected)):
+        raise HTTPException(status_code=401, detail="Invalid Telegram webhook secret.")
+    msg = payload.get("message") or {}
+    txt = str(msg.get("text") or "").strip()
+    chat = msg.get("chat") or {}
+    chat_id = str(chat.get("id") or "").strip()
+    username = str((msg.get("from") or {}).get("username") or "").strip()[:120] or None
+    if not chat_id or not txt.startswith("/start "):
+        return {"ok": True, "ignored": True}
+    code = txt.split(" ", 1)[1].strip()[:32]
+    row = db.execute(
+        text("SELECT user_id FROM public.student_telegram_links WHERE link_code = :code"),
+        {"code": code},
+    ).fetchone()
+    if not row:
+        _send_telegram_message(chat_id, "This link code was not recognized. Generate a fresh code inside UPSC Command -> Study Partner.")
+        return {"ok": True, "linked": False}
+    db.execute(
+        text("""
+            UPDATE public.student_telegram_links
+            SET chat_id = :cid, username = :un, linked_at = NOW()
+            WHERE user_id = :uid
+        """),
+        {"cid": chat_id, "un": username, "uid": int(row.user_id)},
+    )
+    db.commit()
+    _send_telegram_message(chat_id, "Connected! You'll now receive free daily UPSC Command check-ins and Sunday weekly summaries here.")
+    return {"ok": True, "linked": True}
+
+
+@router.post("/cron/daily-nudges")
+def cron_daily_nudges(
+    x_cron_secret: Optional[str] = Header(default=None, alias="X-Cron-Secret"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    """Generate honest in-app + optional Telegram daily check-ins/streak rescues for all students."""
+    _verify_cron_secret(x_cron_secret, authorization)
+    hour_ist = datetime.now(timezone.utc).astimezone(_IST_TZ).hour
+    kind = "evening_rescue" if hour_ist >= 17 else "morning_checkin"
+    students = db.query(User).filter(User.role == RoleEnum.STUDENT).order_by(User.id.asc()).all()
+    tg_links = {
+        int(r.user_id): str(r.chat_id)
+        for r in db.execute(text("SELECT user_id, chat_id FROM public.student_telegram_links WHERE chat_id IS NOT NULL")).fetchall()
+    }
+    created = 0
+    tg_sent = 0
+    for u in students:
+        streak, studied_today, _ = _compute_streak_and_today(db, u.id)
+        if kind == "evening_rescue" and studied_today:
+            continue
+        med = "HI" if str(getattr(u, "preferred_medium", "EN") or "EN").upper() == "HI" else "EN"
+        ms = _mistake_summary(db, u.id)
+        first = (u.full_name or u.email.split("@")[0]).split()[0]
+        if kind == "morning_checkin":
+            title = "सुप्रभात — आज का लक्ष्य" if med == "HI" else "Morning Check-In"
+            body = (
+                f"{first}, आज 1 छोटा 20-Q ड्रिल या 1 मेन्स उत्तर से शुरुआत करें। मिस्टेक बैंक में {ms['totalWrong']} प्रश्न हैं।"
+                if med == "HI"
+                else f"Good morning {first} — start with a quick 20-Q drill or 1 Mains answer. {ms['totalWrong']} Q(s) wait in your Mistake Bank."
+            )
+        else:
+            title = "स्ट्रीक बचाएँ" if med == "HI" else "Keep Your Streak Alive"
+            body = (
+                f"{first}, आज अभी तक कोई टेस्ट जमा नहीं हुआ (स्ट्रीक: {streak} दिन)। केवल 10 मिनट का ड्रिल पूरा करें।"
+                if med == "HI"
+                else f"Hi {first}, no practice logged yet today (current streak: {streak}d). Knock out a quick 10-min drill tonight."
+            )
+        _create_notification(db, user_id=u.id, kind=kind, title=title, body=body, cta_route="/partner")
+        created += 1
+        cid = tg_links.get(u.id)
+        if cid and _send_telegram_message(cid, f"{title}: {body}\nhttps://upsc-command.vercel.app/partner"):
+            tg_sent += 1
+    return {"ok": True, "kind": kind, "notificationsCreated": created, "telegramSent": tg_sent}
+
+
+@router.post("/cron/weekly-review")
+def cron_weekly_review(
+    x_cron_secret: Optional[str] = Header(default=None, alias="X-Cron-Secret"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    _verify_cron_secret(x_cron_secret, authorization)
+    students = db.query(User).filter(User.role == RoleEnum.STUDENT).order_by(User.id.asc()).all()
+    tg_links = {
+        int(r.user_id): str(r.chat_id)
+        for r in db.execute(text("SELECT user_id, chat_id FROM public.student_telegram_links WHERE chat_id IS NOT NULL")).fetchall()
+    }
+    created = 0
+    tg_sent = 0
+    for u in students:
+        wc = _weekly_outcome_card(db, u)
+        med = "HI" if str(getattr(u, "preferred_medium", "EN") or "EN").upper() == "HI" else "EN"
+        title = f"साप्ताहिक रिपोर्ट ({wc['weekStart']})" if med == "HI" else f"Weekly Summary ({wc['weekStart']})"
+        body = (
+            f"प्रीलिम्स: {wc['prelimsAttempts']} प्रयास ({wc['accuracyPct']}% एक्यूरेसी), मेन्स: {wc['mainsEvaluated']}, प्लान: {wc['plannedTopicsDone']}/{wc['plannedTopicsTotal']} पूरे, कमजोर विषय: {wc['weakestTopic']}।"
+            if med == "HI"
+            else f"Prelims: {wc['prelimsAttempts']} attempt(s) ({wc['accuracyPct']}% accuracy), Mains: {wc['mainsEvaluated']}, Plan: {wc['plannedTopicsDone']}/{wc['plannedTopicsTotal']} done, Weakest: {wc['weakestTopic']}."
+        )
+        _create_notification(db, user_id=u.id, kind="weekly_summary", title=title, body=body, cta_route="/monthly-report")
+        created += 1
+        cid = tg_links.get(u.id)
+        if cid and _send_telegram_message(cid, f"{title}: {body}\nhttps://upsc-command.vercel.app/monthly-report"):
+            tg_sent += 1
+    return {"ok": True, "notificationsCreated": created, "telegramSent": tg_sent}
+
+
+@router.post("/cron/run-daily")
+def cron_run_daily(
+    x_cron_secret: Optional[str] = Header(default=None, alias="X-Cron-Secret"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    """Unified daily cron: runs daily nudges + Sunday weekly summary + 30d Drive archive (if configured)."""
+    _verify_cron_secret(x_cron_secret, authorization)
+    out: dict[str, Any] = {}
+    out["dailyNudges"] = cron_daily_nudges(x_cron_secret=x_cron_secret, authorization=authorization, db=db)
+    if _today_ist().weekday() == 6:  # Sunday IST
+        out["weeklyReview"] = cron_weekly_review(x_cron_secret=x_cron_secret, authorization=authorization, db=db)
+    from app.core.mains_v2.tiered_storage import StorageNotConfiguredError, archive_old_pages
+    try:
+        out["archiveMains"] = archive_old_pages(db, older_than_days=30, limit=50)
+    except StorageNotConfiguredError:
+        out["archiveMains"] = {"skipped": True, "reason": "Google Drive cold archive credentials not set yet."}
+    return {"ok": True, **out}
+
+
+@admin_router.get("/system-health")
+def get_jarvis_system_health(db: Session = Depends(get_db)):
+    """Exact live Jarvis software readiness checklist (zero secret values exposed)."""
+    from app.core.config import settings
+    from app.core.mains_v2.tiered_storage import storage_readiness
+
+    sr = storage_readiness()
+    llm_ok = bool(sr.get("gemini_configured") or sr.get("openrouter_configured"))
+    gemini_live_on = (os.getenv("GEMINI_LIVE_ENABLED") or "false").strip().lower() in ("1", "true", "yes") and bool(sr.get("gemini_configured"))
+    drive_oauth_on = bool((os.getenv("GOOGLE_DRIVE_CLIENT_ID") or "").strip() and (os.getenv("GOOGLE_DRIVE_CLIENT_SECRET") or "").strip())
+    tg_on = bool((os.getenv("TELEGRAM_BOT_TOKEN") or "").strip())
+    cron_on = bool((os.getenv("CRON_SECRET") or "").strip())
+
+    counts = {
+        "events": int(db.execute(text("SELECT COUNT(*) FROM public.student_events")).scalar() or 0),
+        "memoryTurns": int(db.execute(text("SELECT COUNT(*) FROM public.student_partner_memory")).scalar() or 0),
+        "notifications": int(db.execute(text("SELECT COUNT(*) FROM public.student_notifications")).scalar() or 0),
+        "driveConnections": int(db.execute(text("SELECT COUNT(*) FROM public.student_drive_connections")).scalar() or 0),
+        "telegramLinks": int(db.execute(text("SELECT COUNT(*) FROM public.student_telegram_links WHERE chat_id IS NOT NULL")).scalar() or 0),
+        "optionalCatalog": int(db.execute(text("SELECT COUNT(*) FROM public.optional_subjects")).scalar() or 0),
+        "liveTests": int(db.execute(text("SELECT COUNT(*) FROM public.tests WHERE is_active = TRUE AND title NOT LIKE '[Personal]%'")).scalar() or 0),
+        "liveMains": int(db.execute(text("SELECT COUNT(*) FROM public.mains_assignments WHERE status = 'PUBLISHED'")).scalar() or 0),
+    }
+
+    checks = [
+        {"key": "partner_studio", "label": "Full-Screen /partner Command Studio & Floating Pill", "status": "LIVE"},
+        {"key": "typed_tools", "label": "14 Live DB-Backed Tools + 25-Optional Validator", "status": "LIVE"},
+        {"key": "memory_telemetry", "label": "Persistent Memory & Tenure Cohort Analytics", "status": "LIVE"},
+        {"key": "notifications", "label": "In-App Proactive Notification Inbox & Weekly Summary", "status": "LIVE"},
+        {"key": "content_ingest", "label": "1-Click Bilingual JSON Content Ingest (/admin/content-ingest)", "status": "LIVE"},
+        {"key": "llm_brain", "label": "AI Brain (Gemini / OpenRouter Fallback)", "status": "LIVE" if llm_ok else "NEEDS_ENV"},
+        {"key": "gemini_live", "label": "Gemini Live Bidirectional Audio + Function Calling", "status": "LIVE" if gemini_live_on else "CODE_READY_NEEDS_ENV"},
+        {"key": "gdrive_archive", "label": "5 TB Google Drive Cold-Storage Archive", "status": "LIVE" if sr.get("gdrive_cold_configured") else "CODE_READY_NEEDS_ENV"},
+        {"key": "gdrive_student", "label": "Per-Student Google Drive Backup OAuth", "status": "LIVE" if drive_oauth_on else "CODE_READY_NEEDS_ENV"},
+        {"key": "telegram_bot", "label": "Free Telegram Daily Check-In Bot", "status": "LIVE" if tg_on else "CODE_READY_NEEDS_ENV"},
+        {"key": "cron_runner", "label": "Automated Daily / Sunday Cron Runner", "status": "LIVE" if cron_on else "CODE_READY_NEEDS_ENV"},
+        {"key": "payments", "label": "Cashfree Paywall Gate", "status": "LIVE" if settings.PAYWALL_ENABLED else "CLOSED_BY_FOUNDER"},
+    ]
+    return {"checks": checks, "counts": counts}

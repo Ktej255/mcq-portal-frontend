@@ -4,8 +4,10 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Activity,
+  Bell,
   CheckCircle2,
   Cloud,
+  MessageCircle,
   Loader2,
   Mic,
   MicOff,
@@ -71,6 +73,25 @@ interface DriveStatus {
   backedUpCount: number;
 }
 
+interface PartnerNotification {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  ctaRoute: string | null;
+  isRead: boolean;
+  createdAt: string | null;
+}
+
+interface TelegramStatus {
+  botConfigured: boolean;
+  botUsername: string | null;
+  linked: boolean;
+  username: string | null;
+  linkCode: string | null;
+  startUrl: string | null;
+}
+
 interface SpeechRecLike {
   lang: string;
   interimResults: boolean;
@@ -92,6 +113,8 @@ const ACTION_BADGES: Record<string, string> = {
   get_calibration: "Calibration Check",
   get_weekly_progress: "Weekly Progress",
   get_subject_readiness: "Subject Check",
+  get_mistake_summary: "Weak Topics",
+  generate_weekly_report: "Weekly Report",
   log_feature_gap: "Logged Request",
   navigate: "Navigated",
 };
@@ -101,6 +124,8 @@ const QUICK_DOCK_EN = [
   "How is my confidence calibration?",
   "How many topics are done this week?",
   "How many Polity tests are live?",
+  "Which topics am I weakest in?",
+  "Generate my weekly report",
   "Clear my mistake bank",
   "Upload Mains answer",
 ];
@@ -110,6 +135,8 @@ const QUICK_DOCK_HI = [
   "मेरा कॉन्फिडेंस और एक्यूरेसी कैसी है?",
   "इस सप्ताह कितने टॉपिक पूरे हुए?",
   "पॉलिटी के कितने टेस्ट लाइव हैं?",
+  "मेरे सबसे कमजोर विषय कौन से हैं?",
+  "मेरी साप्ताहिक रिपोर्ट बनाओ",
   "मेरी गलतियाँ दिखाओ",
   "मेन्स उत्तर अपलोड करना है",
 ];
@@ -129,6 +156,14 @@ export default function PartnerStudioPage() {
   const [drive, setDrive] = useState<DriveStatus | null>(null);
   const [driveMsg, setDriveMsg] = useState<string | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
+  const [notifs, setNotifs] = useState<PartnerNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [telegram, setTelegram] = useState<TelegramStatus | null>(null);
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgMsg, setTgMsg] = useState<string | null>(null);
+  const [onbOptional, setOnbOptional] = useState("");
+  const [onbGoal, setOnbGoal] = useState("");
+  const [onbSaving, setOnbSaving] = useState(false);
 
   const [medium, setMedium] = useState<"EN" | "HI">("EN");
   const [input, setInput] = useState("");
@@ -155,11 +190,13 @@ export default function PartnerStudioPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [sRes, hRes, cRes, dRes] = await Promise.all([
+      const [sRes, hRes, cRes, dRes, nRes, tRes] = await Promise.all([
         apiClient.get("/partner/status").catch(() => null),
         apiClient.get("/partner/history?limit=40").catch(() => null),
         apiClient.get("/partner/calibration").catch(() => null),
         apiClient.get("/drive/status").catch(() => null),
+        apiClient.get("/partner/notifications?limit=12").catch(() => null),
+        apiClient.get("/partner/telegram/status").catch(() => null),
       ]);
       if (sRes?.data) {
         const s = sRes.data as PartnerStatus;
@@ -174,6 +211,11 @@ export default function PartnerStudioPage() {
       }
       if (cRes?.data) setCalibration(cRes.data as CalibrationData);
       if (dRes?.data) setDrive(dRes.data as DriveStatus);
+      if (nRes?.data) {
+        setNotifs((nRes.data.notifications ?? []) as PartnerNotification[]);
+        setUnreadCount(Number(nRes.data.unreadCount ?? 0));
+      }
+      if (tRes?.data) setTelegram(tRes.data as TelegramStatus);
     } finally {
       setLoading(false);
     }
@@ -328,6 +370,49 @@ export default function PartnerStudioPage() {
             onTranscript: (_r, text) => {
               setTurns((prev) => [...prev, { role: "partner", content: text, sessionMode: "live_voice" }]);
             },
+            onToolCall: async (name, args) => {
+              if (name === "navigate" && typeof args.route === "string") {
+                router.push(args.route);
+                return { ok: true, navigatedTo: args.route };
+              }
+              if (name === "build_custom_test") {
+                const built = await apiClient.post("/partner/build-custom-test", {
+                  questionCount: Number(args.questionCount ?? 20),
+                  topicHint: typeof args.topicHint === "string" ? args.topicHint : null,
+                });
+                const tid = built?.data?.testId;
+                if (tid) {
+                  const started = await examService.startSimulation(String(tid));
+                  if (started.attemptId) {
+                    stopAllVoice();
+                    router.push(`/exam/${tid}?attemptId=${encodeURIComponent(started.attemptId)}`);
+                  }
+                }
+                return { ok: Boolean(tid), testId: tid ?? null };
+              }
+              if (name === "get_calibration") {
+                const c = await apiClient.get("/partner/calibration");
+                setCalibration(c.data as CalibrationData);
+                return c.data as Record<string, unknown>;
+              }
+              const promptMap: Record<string, string> = {
+                mark_topic_studied: `Mark ${String(args.topicQuery ?? "")} as studied`,
+                get_weekly_progress: "How many topics are done this week?",
+                get_mistake_summary: "Which topics am I weakest in?",
+                generate_weekly_report: "Generate my weekly report",
+                get_subject_readiness: `How many ${String(args.subjectQuery ?? "")} tests are live?`,
+              };
+              const cmd = promptMap[name];
+              if (!cmd) return { ok: false, error: `Unknown tool: ${name}` };
+              const r = await apiClient.post("/partner/command", {
+                message: cmd,
+                medium,
+                currentRoute: "/partner",
+                sessionMode: "live_voice",
+                durationSec: 5,
+              });
+              return { ok: true, reply: r?.data?.reply, action: r?.data?.action };
+            },
             onError: (msg) => {
               setLiveNotice(msg);
               voiceLoopRef.current = true;
@@ -385,6 +470,14 @@ export default function PartnerStudioPage() {
 
       setTurns((prev) => [...prev, { role: "partner", content: reply, sessionMode, actionType: action?.type }]);
       if (action?.type === "get_calibration" && action.calibration) setCalibration(action.calibration);
+      if (action?.type === "generate_weekly_report") {
+        apiClient.get("/partner/notifications?limit=12").then((nr) => {
+          if (nr?.data) {
+            setNotifs((nr.data.notifications ?? []) as PartnerNotification[]);
+            setUnreadCount(Number(nr.data.unreadCount ?? 0));
+          }
+        }).catch(() => undefined);
+      }
 
       if (sessionMode === "live_voice") {
         setVoicePhase("speaking");
@@ -447,6 +540,76 @@ export default function PartnerStudioPage() {
       );
     } finally {
       setDriveBusy(false);
+    }
+  };
+
+  const saveStudioOnboarding = async () => {
+    setOnbSaving(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiClient.post("/partner/onboarding", {
+        preferredMedium: medium,
+        optionalSubject: onbOptional.trim() || null,
+        weeklyGoalText: onbGoal.trim() || null,
+      });
+      const optNote = typeof res?.data?.optionalNote === "string" ? res.data.optionalNote : "";
+      const added = res?.data?.addedWeeklyTopic;
+      setStatus((prev) =>
+        prev ? { ...prev, needsOnboarding: false, preferredMedium: medium, optionalSubject: res?.data?.optionalSubject ?? prev.optionalSubject } : prev,
+      );
+      setTurns((prev) => [
+        ...prev,
+        {
+          role: "partner",
+          content:
+            medium === "HI"
+              ? `स्वागत है! माध्यम हिंदी सेट हो गया।${optNote ? ` ${optNote}` : ""}${added ? ` "${added}" आपके वीकली प्लान में जुड़ गया।` : ""}`
+              : `Welcome! Medium saved as English.${optNote ? ` ${optNote}` : ""}${added ? ` Added "${added}" to your weekly plan.` : ""}`,
+        },
+      ]);
+    } catch {
+      setErrorMsg("Could not save setup right now.");
+    } finally {
+      setOnbSaving(false);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await apiClient.post("/partner/notifications/read-all");
+      setNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadCount(0);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleTelegramLink = async () => {
+    setTgBusy(true);
+    setTgMsg(null);
+    try {
+      const res = await apiClient.post("/partner/telegram/link-code");
+      const d = res?.data as { botConfigured?: boolean; linkCode?: string; startUrl?: string | null };
+      if (d?.startUrl) {
+        setTelegram((prev) => (prev ? { ...prev, linkCode: d.linkCode ?? null, startUrl: d.startUrl ?? null } : prev));
+        window.open(d.startUrl, "_blank", "noopener,noreferrer");
+      } else {
+        setTgMsg(`Code generated (${d?.linkCode}). Bot activation requires TELEGRAM_BOT_TOKEN & TELEGRAM_BOT_USERNAME in backend env.`);
+      }
+    } catch {
+      setTgMsg("Could not generate Telegram link right now.");
+    } finally {
+      setTgBusy(false);
+    }
+  };
+
+  const handleTelegramDisconnect = async () => {
+    setTgBusy(true);
+    try {
+      await apiClient.post("/partner/telegram/disconnect");
+      setTelegram((prev) => (prev ? { ...prev, linked: false, username: null, linkCode: null, startUrl: null } : prev));
+    } finally {
+      setTgBusy(false);
     }
   };
 
@@ -561,6 +724,34 @@ export default function PartnerStudioPage() {
                 )}
               </div>
             </div>
+
+            {status?.needsOnboarding && (
+              <div className="border-b border-[#cde5d7] bg-[#eef6f1] p-4 space-y-2.5">
+                <p className="text-xs font-black uppercase tracking-wider text-[#1a3a2a]">60-Second First-Time Setup</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={onbOptional}
+                    onChange={(e) => setOnbOptional(e.target.value)}
+                    placeholder={medium === "HI" ? "वैकल्पिक विषय (Optional)" : "Optional subject (e.g. Anthropology)"}
+                    className="rounded-lg border border-[#cde5d7] bg-white px-3 py-2 text-xs text-[#13251d]"
+                  />
+                  <input
+                    value={onbGoal}
+                    onChange={(e) => setOnbGoal(e.target.value)}
+                    placeholder={medium === "HI" ? "इस सप्ताह का लक्ष्य (जैसे Inflation)" : "This week's topic (e.g. Inflation)"}
+                    className="rounded-lg border border-[#cde5d7] bg-white px-3 py-2 text-xs text-[#13251d]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={onbSaving}
+                  onClick={() => void saveStudioOnboarding()}
+                  className="rounded-lg bg-[#1a3a2a] px-4 py-2 text-xs font-black text-white disabled:opacity-50"
+                >
+                  {onbSaving ? "Saving..." : medium === "HI" ? "सेव करें और शुरू करें" : "Save Setup & Start"}
+                </button>
+              </div>
+            )}
 
             {liveNotice && (
               <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">
@@ -698,6 +889,80 @@ export default function PartnerStudioPage() {
               ) : (
                 <p className="text-xs text-[#5b665f]">No calibration data yet.</p>
               )}
+            </div>
+
+            {/* Proactive Notification Inbox */}
+            <div className="rounded-2xl border border-[#e2ddd1] bg-white p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-[#1a3a2a]">
+                  <Bell className="h-3.5 w-3.5 text-[#1d9e75]" /> Proactive Inbox {unreadCount > 0 ? `(${unreadCount})` : ""}
+                </p>
+                {unreadCount > 0 && (
+                  <button type="button" onClick={() => void handleMarkAllRead()} className="text-[10px] font-bold text-[#1d9e75] hover:underline">
+                    Mark all read
+                  </button>
+                )}
+              </div>
+              {notifs.length === 0 ? (
+                <p className="text-[11px] text-[#5b665f]">
+                  Morning check-ins, evening streak rescues, and Sunday weekly summaries appear here automatically.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {notifs.slice(0, 6).map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => {
+                        void apiClient.post(`/partner/notifications/${n.id}/read`).catch(() => undefined);
+                        if (n.ctaRoute) router.push(n.ctaRoute);
+                      }}
+                      className={`w-full rounded-lg border p-2.5 text-left text-[11px] ${
+                        n.isRead ? "border-[#f0ebe0] bg-[#fcf9f2] text-[#5b665f]" : "border-[#cde5d7] bg-[#eef6f1] text-[#13251d]"
+                      }`}
+                    >
+                      <p className="font-black">{n.title}</p>
+                      <p className="mt-0.5 leading-snug">{n.body}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Free Telegram Daily Nudge Companion */}
+            <div className="rounded-2xl border border-[#e2ddd1] bg-white p-4 space-y-2.5">
+              <p className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-[#1a3a2a]">
+                <MessageCircle className="h-3.5 w-3.5 text-[#1d9e75]" /> Telegram Daily Check-Ins (Free)
+              </p>
+              {telegram?.linked ? (
+                <>
+                  <p className="text-xs text-[#476258]">
+                    Linked{telegram.username ? ` as @${telegram.username}` : ""}. Daily check-ins &amp; Sunday summaries active.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={tgBusy}
+                    onClick={() => void handleTelegramDisconnect()}
+                    className="w-full rounded-lg border border-[#dcd5c7] bg-[#fcf9f2] py-1.5 text-xs font-bold text-[#476258]"
+                  >
+                    Disconnect Telegram
+                  </button>
+                </>
+              ) : telegram?.botConfigured ? (
+                <button
+                  type="button"
+                  disabled={tgBusy}
+                  onClick={() => void handleTelegramLink()}
+                  className="w-full rounded-lg bg-[#1a3a2a] py-2 text-xs font-black text-white disabled:opacity-50"
+                >
+                  {tgBusy ? "Opening..." : "Connect Telegram Bot"}
+                </button>
+              ) : (
+                <p className="rounded-lg border border-[#e2ddd1] bg-[#fcf9f2] p-2.5 text-[11px] text-[#5b665f] leading-relaxed">
+                  Zero-fee Telegram reminders ready in code — awaiting admin <span className="font-mono">TELEGRAM_BOT_TOKEN</span>.
+                </p>
+              )}
+              {tgMsg && <p className="text-[11px] font-semibold text-[#1a3a2a]">{tgMsg}</p>}
             </div>
 
             {/* Personal Google Drive Backup Card */}
