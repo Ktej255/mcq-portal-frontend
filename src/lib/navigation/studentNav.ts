@@ -124,6 +124,12 @@ export const studentNavSections: StudentNavSection[] = [
     label: "Prelims 2027",
     items: [
       {
+        name: "Study Partner",
+        href: "/partner",
+        icon: Sparkles,
+        match: (pathname) => pathname.startsWith("/partner"),
+      },
+      {
         name: "My Journey",
         href: "/journey",
         icon: Route,

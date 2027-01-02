@@ -15,7 +15,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
@@ -523,6 +523,156 @@ def _optional_honest_message(chk: dict[str, Any], requested: str, med: str) -> s
     )
 
 
+
+def _compute_calibration(db: Session, user_id: int) -> dict[str, Any]:
+    """Real observable UPSC confidence-vs-accuracy calibration (zero pseudo-psychological claims)."""
+    rows = db.execute(
+        text("""
+            SELECT COALESCE(aa.confidence_level::text, 'UNSET') AS conf,
+                   COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE aa.is_correct = TRUE) AS correct,
+                   COUNT(*) FILTER (WHERE aa.is_changed = TRUE) AS changed_cnt
+            FROM public.attempt_answers aa
+            JOIN public.attempts a ON a.id = aa.attempt_id
+            WHERE a.user_id = :uid
+              AND a.status = 'SUBMITTED'
+              AND a.is_deleted = FALSE
+              AND aa.selected_option IS NOT NULL
+              AND COALESCE(aa.is_skipped, FALSE) = FALSE
+            GROUP BY 1
+        """),
+        {"uid": user_id},
+    ).fetchall()
+
+    order = ["HUNDRED_PERCENT", "EDUCATED_GUESS", "FIFTY_FIFTY", "BLIND_GUESS", "UNSET"]
+    labels = {
+        "HUNDRED_PERCENT": "Sure Shot (100%)",
+        "EDUCATED_GUESS": "Educated Guess",
+        "FIFTY_FIFTY": "50-50 Elimination",
+        "BLIND_GUESS": "Blind Guess",
+        "UNSET": "Untagged",
+    }
+    by_conf = {r.conf: r for r in rows}
+    buckets = []
+    total_answered = 0
+    total_correct = 0
+    total_changed = 0
+    for key in order:
+        r = by_conf.get(key)
+        if not r:
+            continue
+        tot = int(r.total or 0)
+        cor = int(r.correct or 0)
+        chg = int(r.changed_cnt or 0)
+        total_answered += tot
+        total_correct += cor
+        total_changed += chg
+        acc = round((cor / tot) * 100.0, 1) if tot > 0 else 0.0
+        buckets.append({
+            "level": key,
+            "label": labels.get(key, key),
+            "answered": tot,
+            "correct": cor,
+            "accuracyPct": acc,
+            "changedCount": chg,
+        })
+
+    sure = next((b for b in buckets if b["level"] == "HUNDRED_PERCENT"), None)
+    fifty = next((b for b in buckets if b["level"] == "FIFTY_FIFTY"), None)
+    signal = None
+    if sure and sure["answered"] >= 5 and sure["accuracyPct"] < 75.0:
+        signal = f"Overconfidence alert: your Sure Shot accuracy is {sure['accuracyPct']}% ({sure['correct']}/{sure['answered']}). Slow down on statement-heavy traps."
+    elif fifty and fifty["answered"] >= 5 and fifty["accuracyPct"] >= 55.0:
+        signal = f"Strong elimination instinct: 50-50 accuracy is {fifty['accuracyPct']}% ({fifty['correct']}/{fifty['answered']}), well above the ~25% break-even for +2 / -0.66."
+    elif total_answered > 0:
+        signal = f"Overall accuracy is {round((total_correct / total_answered) * 100.0, 1)}% across {total_answered} answered questions."
+    else:
+        signal = "Complete your first Prelims test with confidence tags to unlock real calibration insights."
+
+    return {
+        "totalAnswered": total_answered,
+        "totalCorrect": total_correct,
+        "totalChanged": total_changed,
+        "buckets": buckets,
+        "signal": signal,
+    }
+
+
+def _mark_topic_studied(db: Session, user: User, topic_query: str) -> Optional[str]:
+    q = (topic_query or "").strip()
+    if len(q) < 3:
+        return None
+    today = _today_ist()
+    row = db.execute(
+        text("""
+            SELECT wt.id, j.subject_title_en, j.title_en
+            FROM public.weekly_study_plan_topics wt
+            JOIN public.weekly_study_plans wp ON wp.id = wt.plan_id
+            JOIN public.journey_syllabus_topics j ON j.id = wt.syllabus_topic_id
+            WHERE wp.user_id = :uid
+              AND wp.week_start_date <= :td AND wp.week_end_date >= :td
+              AND (j.title_en ILIKE :pat OR COALESCE(j.title_hi, '') ILIKE :pat OR j.subject_title_en ILIKE :pat)
+            ORDER BY wt.student_marked_studied ASC, wt.id ASC
+            LIMIT 1
+        """),
+        {"uid": user.id, "td": today, "pat": f"%{q}%"},
+    ).fetchone()
+    if not row:
+        return None
+    db.execute(
+        text("UPDATE public.weekly_study_plan_topics SET student_marked_studied = TRUE WHERE id = :id"),
+        {"id": int(row.id)},
+    )
+    db.commit()
+    return f"{row.subject_title_en} — {row.title_en}"
+
+
+def _weekly_progress_summary(db: Session, user: User) -> dict[str, Any]:
+    today = _today_ist()
+    rows = db.execute(
+        text("""
+            SELECT j.title_en, j.subject_title_en, wt.student_marked_studied
+            FROM public.weekly_study_plan_topics wt
+            JOIN public.weekly_study_plans wp ON wp.id = wt.plan_id
+            JOIN public.journey_syllabus_topics j ON j.id = wt.syllabus_topic_id
+            WHERE wp.user_id = :uid
+              AND wp.week_start_date <= :td AND wp.week_end_date >= :td
+            ORDER BY wt.id ASC
+        """),
+        {"uid": user.id, "td": today},
+    ).fetchall()
+    total = len(rows)
+    done = sum(1 for r in rows if bool(r.student_marked_studied))
+    pending = [r.title_en for r in rows if not bool(r.student_marked_studied)]
+    return {"total": total, "done": done, "pendingTopics": pending[:4]}
+
+
+def _subject_readiness_summary(db: Session, subject_query: str) -> dict[str, Any]:
+    q = (subject_query or "").strip()
+    if not q:
+        return {"subject": "All GS", "tests": 0, "questions": 0}
+    row = db.execute(
+        text("""
+            SELECT COALESCE(s.name, :q) AS subj,
+                   COUNT(DISTINCT t.id) AS t_cnt,
+                   COUNT(q.id) AS q_cnt
+            FROM public.tests t
+            JOIN public.subjects s ON s.id = t.subject_id
+            LEFT JOIN public.questions q ON q.test_id = t.id AND q.is_deleted = FALSE AND q.status = 'PUBLISHED'
+            WHERE t.is_active = TRUE
+              AND t.title NOT LIKE '[Personal]%'
+              AND s.name ILIKE :pat
+            GROUP BY s.name
+            ORDER BY q_cnt DESC
+            LIMIT 1
+        """),
+        {"q": q, "pat": f"%{q}%"},
+    ).fetchone()
+    if not row:
+        return {"subject": q.title(), "tests": 0, "questions": 0}
+    return {"subject": row.subj, "tests": int(row.t_cnt or 0), "questions": int(row.q_cnt or 0)}
+
+
 def _build_student_context(db: Session, user: User) -> dict[str, Any]:
     all_tests = (
         db.query(Test.id, Test.title, Test.medium, Test.test_type, Test.duration_minutes)
@@ -608,7 +758,7 @@ def get_partner_status(
         "testsCount": len(ctx["availableTests"]),
         "mainsCount": len(ctx["publishedMains"]),
         "voiceQuota": _voice_quota_info(db, current_user),
-        "liveWebSocketReady": False,  # Honest flag: browser continuous voice is active; paid Gemini Live WS not yet enabled
+        "liveWebSocketReady": (os.getenv("GEMINI_LIVE_ENABLED") or "false").strip().lower() in ("1", "true", "yes") and bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()),
     }
 
 
@@ -635,6 +785,120 @@ def get_partner_history(
         "voiceQuota": _voice_quota_info(db, current_user),
         "dailyCheckInPrompt": checkin_hi if ctx["preferredMedium"] == "HI" else checkin_en,
     }
+
+
+
+@router.get("/calibration")
+def get_partner_calibration(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _compute_calibration(db, current_user.id)
+
+
+@router.post("/live-token")
+def mint_gemini_live_token(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mint a short-lived ephemeral token for direct browser-to-Gemini-Live WebSocket audio.
+
+    Gated behind `GEMINI_LIVE_ENABLED=true` so free/unbilled deployments never leak errors or incur surprise charges.
+    """
+    enabled = (os.getenv("GEMINI_LIVE_ENABLED") or "false").strip().lower() in ("1", "true", "yes")
+    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    vq = _voice_quota_info(db, current_user)
+    if not vq["unlimited"] and (vq["remainingSec"] or 0) <= 0:
+        return {
+            "liveEnabled": False,
+            "fallbackMode": "chat",
+            "reason": "Daily voice minutes used up. Unlimited text chat remains available.",
+            "voiceQuota": vq,
+        }
+    if not enabled or not gemini_key:
+        return {
+            "liveEnabled": False,
+            "fallbackMode": "browser_speech",
+            "reason": "Gemini Live real-time audio is not enabled yet (set GEMINI_LIVE_ENABLED=true after billing is active). Using free browser voice mode.",
+            "voiceQuota": vq,
+        }
+
+    model = (os.getenv("GEMINI_LIVE_MODEL") or "gemini-live-1").strip()
+    now_utc = datetime.now(timezone.utc)
+    expire_time = (now_utc + timedelta(minutes=15)).isoformat().replace("+00:00", "Z")
+    new_session_expire = (now_utc + timedelta(minutes=2)).isoformat().replace("+00:00", "Z")
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                "https://generativelanguage.googleapis.com/v1beta/auth_tokens",
+                headers={"x-goog-api-key": gemini_key, "Content-Type": "application/json"},
+                json={
+                    "uses": 1,
+                    "expireTime": expire_time,
+                    "newSessionExpireTime": new_session_expire,
+                },
+            )
+        if resp.status_code not in (200, 201):
+            logger.warning("Gemini auth_tokens mint returned HTTP %s", resp.status_code)
+            return {
+                "liveEnabled": False,
+                "fallbackMode": "browser_speech",
+                "reason": f"Gemini Live token service returned HTTP {resp.status_code}. Falling back to free browser voice mode.",
+                "voiceQuota": vq,
+            }
+        data = resp.json()
+        tok = data.get("name") or data.get("token")
+        if not tok:
+            return {
+                "liveEnabled": False,
+                "fallbackMode": "browser_speech",
+                "reason": "Gemini Live token response was incomplete. Falling back to free browser voice mode.",
+                "voiceQuota": vq,
+            }
+        return {
+            "liveEnabled": True,
+            "token": str(tok),
+            "model": model,
+            "wsUrl": f"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={tok}",
+            "expireTime": expire_time,
+            "voiceQuota": vq,
+        }
+    except Exception as exc:
+        logger.warning("Gemini Live token mint exception: %s", type(exc).__name__)
+        return {
+            "liveEnabled": False,
+            "fallbackMode": "browser_speech",
+            "reason": "Gemini Live is temporarily unreachable. Using free browser voice mode.",
+            "voiceQuota": vq,
+        }
+
+
+@router.post("/cron/archive-mains")
+def cron_archive_old_mains_pages(
+    older_than_days: int = Query(default=30, ge=7, le=365),
+    limit: int = Query(default=50, ge=1, le=100),
+    x_cron_secret: Optional[str] = Header(default=None, alias="X-Cron-Secret"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    """Secret-protected endpoint for scheduled 30-day hot->cold Google Drive archival."""
+    import hmac as _hmac
+    expected = (os.getenv("CRON_SECRET") or "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="CRON_SECRET is not configured yet.")
+    bearer = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer = authorization[7:].strip()
+    supplied = (x_cron_secret or bearer or "").strip()
+    if not supplied or not _hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Invalid cron secret.")
+
+    from app.core.mains_v2.tiered_storage import StorageNotConfiguredError, archive_old_pages
+    try:
+        res = archive_old_pages(db, older_than_days=older_than_days, limit=limit)
+        return {"ok": True, **res}
+    except StorageNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 class OnboardingIn(BaseModel):
@@ -806,6 +1070,10 @@ VALID UPSC OPTIONAL SUBJECTS (25 official):
 {', '.join(ctx.get('optionalCatalog', [])) or '(unavailable)'}
 NOTE: If the student asks for an optional not on this exact list (like "Medical Botany") or asks for optional study material/tests, use action.type="update_preferences" with optionalSubject set to what they said — the backend verifies live availability honestly and logs developer requests automatically.
 If the student asks to build/create/start a custom/quick/random drill or practice quiz (e.g. "Build a 20-question drill on Inflation"), use action.type="build_custom_test" with questionCount (10-30, default 20) and optional topicHint.
+If the student says they finished/completed reading a topic, use action.type="mark_topic_studied" with topicQuery.
+If the student asks about their confidence, overconfidence, guessing accuracy, or answer-change stats, use action.type="get_calibration".
+If the student asks how much of this week's plan is done, use action.type="get_weekly_progress".
+If the student asks how many tests or questions exist for a subject (e.g. Polity, History, Environment), use action.type="get_subject_readiness" with subjectQuery — backend verifies live Postgres counts honestly.
 
 ALLOWED ROUTES for navigate:
 /simulation/lobby, /mistakes, /mains-writing, /journey, /history, /monthly-report
@@ -821,7 +1089,7 @@ Return STRICT JSON ONLY (no markdown):
   "reply": "Short helpful response",
   "feature_key": "assigned_mcqs | mistakes | mains_writing | journey | reports | monthly_report | preferences | custom_drill | productivity | feature_gap",
   "action": {{
-    "type": "none | navigate | start_test | build_custom_test | open_mains | update_preferences | add_weekly_topic | log_feature_gap",
+    "type": "none | navigate | start_test | build_custom_test | open_mains | update_preferences | add_weekly_topic | mark_topic_studied | get_calibration | get_weekly_progress | get_subject_readiness | log_feature_gap",
     "route": null,
     "testId": null,
     "questionCount": null,
@@ -830,6 +1098,7 @@ Return STRICT JSON ONLY (no markdown):
     "preferredMedium": null,
     "optionalSubject": null,
     "topicQuery": null,
+    "subjectQuery": null,
     "gapSummary": null
   }}
 }}"""
@@ -949,6 +1218,69 @@ Return STRICT JSON ONLY (no markdown):
                 reply = f"{added} आपके इस सप्ताह के प्लान में जोड़ दिया गया है। " + reply
             else:
                 reply = f"Added {added} to your weekly plan. " + reply
+    elif atype == "mark_topic_studied":
+        tq = str(raw_action.get("topicQuery") or "").strip()[:100]
+        marked = _mark_topic_studied(db, current_user, tq) if tq else None
+        if marked:
+            safe_action = {"type": "mark_topic_studied", "markedTopic": marked, "route": "/journey"}
+            reply = (
+                f"शाबाश! {marked} को 'पढ़ लिया' मार्क कर दिया गया है।"
+                if use_med == "HI"
+                else f"Done — marked {marked} as studied on your weekly Journey plan."
+            )
+        else:
+            safe_action = {"type": "navigate", "route": "/journey"}
+            reply = (
+                "इस सप्ताह के प्लान में वह टॉपिक नहीं मिला — मैं आपका Journey पेज खोल रहा हूँ।"
+                if use_med == "HI"
+                else "I didn't find that topic in this week's plan yet. Opening Journey so you can add or tick it."
+            )
+    elif atype == "get_calibration":
+        cal = _compute_calibration(db, current_user.id)
+        safe_action = {"type": "get_calibration", "calibration": cal}
+        reply = cal["signal"]
+    elif atype == "get_weekly_progress":
+        wp = _weekly_progress_summary(db, current_user)
+        safe_action = {"type": "get_weekly_progress", "weeklyProgress": wp}
+        if wp["total"] == 0:
+            reply = (
+                "इस सप्ताह अभी कोई लक्ष्य सेट नहीं है। बोलकर बताएं कि इस सप्ताह कौन सा विषय पढ़ना है!"
+                if use_med == "HI"
+                else "No weekly topics are set yet for this IST week. Tell me a topic to add to your plan."
+            )
+        else:
+            rem = ", ".join(wp["pendingTopics"][:2])
+            tail = f" Pending: {rem}." if rem else " All planned topics marked studied!"
+            reply = (
+                f"इस सप्ताह {wp['done']}/{wp['total']} टॉपिक पूरे हुए।" + (f" बाकी: {rem}।" if rem else " सभी लक्ष्य पूरे!")
+                if use_med == "HI"
+                else f"You've marked {wp['done']} of {wp['total']} planned topics studied this week.{tail}"
+            )
+    elif atype == "get_subject_readiness":
+        sq = str(raw_action.get("subjectQuery") or body.message).strip()[:80]
+        sr = _subject_readiness_summary(db, sq)
+        safe_action = {"type": "get_subject_readiness", "subjectReadiness": sr}
+        if sr["questions"] == 0:
+            _log_event(
+                db,
+                user=current_user,
+                event_type="feature_gap_request",
+                feature_key="subject_mcqs",
+                medium=use_med,
+                input_text=f"MCQs requested for {sr['subject']}",
+                metadata={"subject": sr["subject"]},
+            )
+            reply = (
+                f"{sr['subject']} के लिए अभी लाइव टेस्ट अपलोड नहीं हुए हैं। मैंने यह मांग नोट कर ली है और डेवलपर को भेज दी है।"
+                if use_med == "HI"
+                else f"There are 0 published {sr['subject']} tests live right now. I've logged your request for the developer."
+            )
+        else:
+            reply = (
+                f"{sr['subject']} में अभी {sr['tests']} टेस्ट और {sr['questions']} प्रकाशित प्रश्न लाइव हैं।"
+                if use_med == "HI"
+                else f"{sr['subject']} currently has {sr['tests']} live test(s) with {sr['questions']} published questions."
+            )
     elif atype == "log_feature_gap":
         gap_txt = str(raw_action.get("gapSummary") or body.message).strip()[:400]
         safe_action = {"type": "log_feature_gap", "gapSummary": gap_txt}
@@ -1036,6 +1368,8 @@ def get_admin_partner_report(
     feat_users: dict[str, set[int]] = {}
     cohort_events: Counter[str] = Counter()
     cohort_users: dict[str, set[int]] = {}
+    cohort_feat: dict[str, Counter[str]] = {}
+    gap_groups: dict[str, dict[str, Any]] = {}
     feature_gaps: list[dict[str, Any]] = []
     onboarding_profiles: list[dict[str, Any]] = []
 
@@ -1045,11 +1379,17 @@ def get_admin_partner_report(
         cohort = _cohort_label(td)
         cohort_events[cohort] += 1
         cohort_users.setdefault(cohort, set()).add(uid)
+        cohort_feat.setdefault(cohort, Counter())[r.feature_key] += 1
 
         feat_counts[r.feature_key] += 1
         feat_users.setdefault(r.feature_key, set()).add(uid)
 
         if r.event_type == "feature_gap_request" and r.input_text:
+            gkey = re.sub(r"\s+", " ", r.input_text.strip().lower())[:140]
+            grp = gap_groups.setdefault(gkey, {"request": r.input_text.strip()[:200], "count": 0, "users": set(), "cohorts": set()})
+            grp["count"] += 1
+            grp["users"].add(uid)
+            grp["cohorts"].add(cohort)
             feature_gaps.append({
                 "id": r.id,
                 "userId": uid,
@@ -1088,9 +1428,71 @@ def get_admin_partner_report(
             }
             for c in cohort_order
         ],
+        "cohortFeatureMatrix": [
+            {
+                "cohort": c,
+                "topFeatures": [
+                    {"feature": f, "events": cnt}
+                    for f, cnt in cohort_feat.get(c, Counter()).most_common(5)
+                ],
+            }
+            for c in cohort_order
+        ],
+        "rankedFeatureGaps": sorted(
+            [
+                {
+                    "request": v["request"],
+                    "count": v["count"],
+                    "uniqueUsers": len(v["users"]),
+                    "cohorts": sorted(v["cohorts"]),
+                }
+                for v in gap_groups.values()
+            ],
+            key=lambda x: (x["uniqueUsers"], x["count"]),
+            reverse=True,
+        )[:15],
         "featureGapRequests": feature_gaps[:30],
         "recentOnboarding": onboarding_profiles[:20],
     }
+
+
+@admin_router.post("/weekly-memo")
+def generate_admin_weekly_memo(
+    days: int = Query(default=30, ge=7, le=365),
+    db: Session = Depends(get_db),
+):
+    """Generate an honest 'What to Build Next' founder memo strictly from live student_events."""
+    report = get_admin_partner_report(days=days, db=db)
+    if report["totalEvents"] == 0 and not report["rankedFeatureGaps"]:
+        return {
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "memo": "Not enough live Study Partner events yet to generate a data-backed memo. Once students use Chat, Voice Mode, or onboarding, this button will synthesize real tenure shifts and top missing-feature requests.",
+            "providerUsed": "none (no events)",
+            "groundedOnEvents": 0,
+        }
+
+    prompt = f"""You are a candid product strategist writing a crisp 5-bullet Founder Memo for UPSC Command.
+Use ONLY the real anonymized metrics below — never invent users, percentages, or features not shown.
+
+DATA WINDOW: Last {days} days
+- Total events: {report['totalEvents']} | Active students: {report['activeUsers']}
+- Voice minutes: {report['totalVoiceMinutes']} | Memory turns: {report['totalMemoryTurns']}
+- Top features: {json.dumps(report['featureUsage'][:8])}
+- Tenure cohorts: {json.dumps(report['cohortFeatureMatrix'])}
+- Ranked feature gaps: {json.dumps(report['rankedFeatureGaps'][:10])}
+
+Return STRICT JSON ONLY:
+{{"memo": "Concise 5-bullet founder action memo separated by newlines"}}"""
+    try:
+        parsed, prov = _call_partner_llm(prompt, max_tokens=500)
+        return {
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "memo": str(parsed.get("memo") or "").strip(),
+            "providerUsed": prov,
+            "groundedOnEvents": report["totalEvents"],
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"AI memo generator temporarily unavailable: {type(exc).__name__}")
 
 
 # ---------------------------------------------------------------------------

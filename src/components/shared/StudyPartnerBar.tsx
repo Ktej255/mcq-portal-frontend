@@ -358,7 +358,7 @@ export function StudyPartnerBar() {
         stopVoiceSession();
         router.push(action.route);
         setOpen(false);
-      } else if (action?.type === "add_weekly_topic" && action.route) {
+      } else if ((action?.type === "add_weekly_topic" || action?.type === "mark_topic_studied") && action.route) {
         stopVoiceSession();
         router.push(action.route);
       } else if (action?.type === "open_mains" && action.assignmentId) {
@@ -429,6 +429,18 @@ export function StudyPartnerBar() {
               </div>
             </div>
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  stopVoiceSession();
+                  setOpen(false);
+                  router.push("/partner");
+                }}
+                className="rounded-md bg-white/15 px-2 py-1 text-[10px] font-black hover:bg-white/25"
+                title="Open full-screen Study Partner Studio"
+              >
+                Studio
+              </button>
               <button
                 type="button"
                 onClick={() => setMedium((m) => (m === "EN" ? "HI" : "EN"))}
